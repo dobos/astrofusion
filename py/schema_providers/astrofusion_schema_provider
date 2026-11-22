@@ -1,0 +1,40 @@
+# from datafusion.catalog import SchemaProvider, Table
+
+# class AstroFusionSchema(SchemaProvider):
+
+#     def __init__(self, definitions):
+#         self.definitions = definitions
+#         self.providers = {}
+
+#     def table_names(self):
+#         return set(self.definitions.keys())
+
+#     def table_exist(self, name):
+#         return name in self.definitions
+
+#     def table(self, name):
+#         if name not in self.definitions:
+#             return None
+
+#         if name not in self.providers:
+#             definition = self.definitions[name]
+
+#             schema = (
+#                 definition.schema
+#                 if definition.schema is not None
+#                 else infer_csv_schema(
+#                     definition.source,
+#                     definition.delimiter,
+#                 )
+#             )
+
+#             reader = CSVReader(
+#                 source=definition.source,
+#                 schema=schema,
+#             )
+
+#             provider = AstroFusionTableProvider(reader)
+
+#             self.providers[name] = Table(provider)
+
+#         return self.providers[name]
