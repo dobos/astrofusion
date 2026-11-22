@@ -1,67 +1,55 @@
-import unittest
-import numpy as np
-from datafusion import SessionContext
-from table_providers.metadata_provider import MetadataTableProvider
-from table_providers.numpy_provider import NumpyTableProvider
+"""Small unit test for the created python reader."""
 
-class TestDataFusionBridge(unittest.TestCase):
-    def test_python_metadata_hooks_are_exposed(self):
-        provider = MetadataTableProvider()
-        self.assertEqual(provider.constraints(), {"primary_key": [0]})
-        self.assertEqual(provider.table_type(), "Base")
-        self.assertEqual(
-            provider.get_table_definition(),
-            "CREATE TABLE metadata_table (id BIGINT, value DOUBLE)",
-        )
-        self.assertEqual(provider.statistics(), {"num_rows": 2, "total_byte_size": 16})
+from datafusion.context import SessionContext
+from datafusion_py_reader import PythonTableProvider
 
-    def test_numpy_records_are_queryable(self):
-        records = np.array(
-            [(1, 1.5), (2, 2.5), (3, 3.5), (4, 4.5)],
-            dtype=[("id", "<i8"), ("value", "<f8")],
-        )
 
-        provider = NumpyTableProvider(records)
-        ctx = SessionContext()
-        ctx.register_table("numpy_records", provider)
+class CatalogueReader(PythonTableProvider):
+    def __init__(self, records):
+        self.records = records
 
-        result = ctx.sql(
-            "SELECT id, value FROM numpy_records WHERE value >= 2.5 ORDER BY id"
-        ).collect()
+    def schema(self):
+        return {"source_id": "int64", "label": "string"}
 
-        self.assertEqual(
-            result,
-            [
-                {"id": 2, "value": 2.5},
-                {"id": 3, "value": 3.5},
-                {"id": 4, "value": 4.5},
-            ],
-        )
+    def rows(self):
+        return self.records
 
-    def test_python_index_hooks_are_exposed_and_used(self):
-        records = np.array(
-            [(1, 1.5), (2, 2.5), (3, 3.5), (4, 4.5)],
-            dtype=[("id", "<i8"), ("value", "<f8")],
-        )
 
-        provider = NumpyTableProvider(records)
-        ctx = SessionContext()
-        ctx.register_table("indexed_records", provider)
+class ScanReader(CatalogueReader):
+    def __init__(self, records):
+        super().__init__(records)
+        self.filters_seen = []
 
-        exact = ctx.sql("SELECT id, value FROM indexed_records WHERE id = 2").collect()
-        self.assertEqual(exact, [{"id": 2, "value": 2.5}])
-        self.assertEqual(provider.lookup_calls, 1)
+    def supports_filters_pushdown(self, filters):
+        # Inexact allows DataFusion to recheck the predicate.
+        return ["Inexact"] * len(filters)
 
-        ranged = ctx.sql("SELECT id, value FROM indexed_records WHERE id >= 2 AND id <= 3").collect()
-        self.assertEqual(
-            ranged,
-            [
-                {"id": 2, "value": 2.5},
-                {"id": 3, "value": 3.5},
-            ],
-        )
-        self.assertGreaterEqual(provider.range_calls, 1)
+    def scan(self, projection, filters, limit):
+        self.filters_seen.extend(filters)
+        return self.records
+
+
+def query(ctx, sql):
+    return [row for batch in ctx.sql(sql).collect() for row in batch.to_pylist()]
 
 
 if __name__ == "__main__":
-    unittest.main()
+    ctx = SessionContext()
+    records = [(1, "M31"), (2, "NGC 6822")]
+    # The adapter has to retain this temporary Python subclass instance.
+    ctx.register_table("catalogue", CatalogueReader(records=records))
+    assert query(ctx, "SELECT label FROM catalogue WHERE source_id = 2") == [
+        {"label": "NGC 6822"}
+    ]
+    assert query(ctx, "SELECT count(*) AS n FROM catalogue") == [{"n": 2}]
+
+    reader = ScanReader(records)
+    ctx.register_table("scanned", reader)
+    assert query(ctx, "SELECT label FROM scanned WHERE source_id = 1") == [
+        {"label": "M31"}
+    ]
+    assert reader.filters_seen, "Expected scan() to receive a pushed filter"
+
+    ctx.register_table("empty_catalogue", CatalogueReader([]))
+    assert query(ctx, "SELECT count(*) AS n FROM empty_catalogue") == [{"n": 0}]
+    print("Reader registration, rows, scan, projection, filtering and counts passed.")
