@@ -50,20 +50,5 @@ class CSVProvider(PythonTableProvider):
         return self.__schema
 
     def scan(self, projection=None, filters=None, limit=None):
-        if limit is not None and limit <= 0:
-            return []
-
-        rows = []
         with self.__open_reader() as reader:
-            for batch in reader:
-                batch_rows = batch.to_pylist()
-
-                if limit is not None:
-                    batch_rows = batch_rows[:limit - len(rows)]
-
-                rows.extend(batch_rows)
-
-                if limit is not None and len(rows) >= limit:
-                    break
-
-        return rows
+            yield from reader

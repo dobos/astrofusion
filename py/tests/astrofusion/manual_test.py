@@ -17,4 +17,4 @@ if __name__ == "__main__":
 
     ctx.register_table("test_csv", csv)
 
-    ctx.sql("SELECT * FROM test_csv LIMIT 10").show()
+    ctx.sql("SELECT * FROM test_csv WHERE test_csv.\"Age\" < 30 LIMIT 10").show()

@@ -8,7 +8,12 @@ use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::{Constraints, DataFusionError, Result as DFResult, Statistics};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion_datasource::memory::MemorySourceConfig;
+use arrow_pyarrow::FromPyArrow;
+use datafusion::execution::TaskContext;
+use datafusion::physical_plan::SendableRecordBatchStream;
+use datafusion::physical_plan::stream::RecordBatchStreamAdapter;
+use datafusion::physical_plan::streaming::{PartitionStream, StreamingTableExec};
+use pyo3::types::PyIterator;
 use datafusion_ffi::table_provider::FFI_TableProvider;
 use datafusion_python_util::ffi_logical_codec_from_pycapsule;
 use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
@@ -99,7 +104,7 @@ impl PythonTableProvider {
         Ok(py.None())
     }
 
-    /// Return full rows in schema order (or dictionaries keyed by field name).
+    /// Return full rows, or a fresh iterator yielding full-schema Arrow RecordBatches.
     /// Projection contains requested column indices and filters are expression strings.
     /// Subclasses may override this to use filters and limit during reads.
     #[pyo3(name = "scan", signature = (projection=None, filters=None, limit=None))]
@@ -167,8 +172,12 @@ impl PythonTableProviderAdapter {
     fn from_reader(reader: &Bound<'_, PyAny>) -> PyResult<Self> {
         // TableProvider::schema cannot return an error. Validate while Python
         // can still report a registration failure and keep the schema stable.
-        let fields = parse_schema_fields(&reader.call_method0("schema")?)?;
-        let schema = Arc::new(Schema::new(fields));
+        let declared = reader.call_method0("schema")?;
+        let schema = Arc::new(if declared.hasattr("__arrow_c_schema__")? {
+            Schema::from_pyarrow_bound(&declared)?
+        } else {
+            Schema::new(parse_schema_fields(&declared)?)
+        });
         let kind = reader.call_method0("table_type")
             .and_then(|value| value.extract::<String>())
             .unwrap_or_default();
@@ -284,22 +293,85 @@ impl TableProvider for PythonTableProviderAdapter {
         filters: &[Expr],
         limit: Option<usize>,
     ) -> DFResult<Arc<dyn ExecutionPlan>> {
-        let batch = Python::attach(|py| -> PyResult<RecordBatch> {
-            // Preserve the Python callback convention: [] when no projection was supplied.
-            let indices = projection.cloned().unwrap_or_default();
-            let filters: Vec<_> = filters.iter().map(ToString::to_string).collect();
-            let result = self.provider.bind(py)
-                .call_method1("scan", (indices, filters, limit))?;
-            rows_to_record_batch(py, &self.schema, extract_rows(result)?)
-        })
-        .map_err(|err| DataFusionError::External(Box::new(err)))?;
+        let partition = PythonScan {
+            provider: Python::attach(|py| self.provider.clone_ref(py)),
+            schema: self.schema(),
+            projection: projection.cloned().unwrap_or_default(),
+            filters: filters.iter().map(ToString::to_string).collect(),
+            limit,
+        };
+        Ok(Arc::new(StreamingTableExec::try_new(
+            self.schema(), vec![Arc::new(partition)], projection, [], false, limit,
+        )?))
+    }
+}
 
-        let plan = MemorySourceConfig::try_new_exec(
-            &[vec![batch]],
-            self.schema(),
-            projection.cloned(),
-        )?;
-        Ok(plan)
+#[derive(Debug)]
+struct PythonScan {
+    provider: Py<PyAny>,
+    schema: SchemaRef,
+    projection: Vec<usize>,
+    filters: Vec<String>,
+    limit: Option<usize>,
+}
+
+impl PartitionStream for PythonScan {
+    fn schema(&self) -> &SchemaRef {
+        &self.schema
+    }
+
+    fn execute(&self, _ctx: Arc<TaskContext>) -> SendableRecordBatchStream {
+        // One callback invocation and iterator per execution (including self-joins).
+        let provider = Python::attach(|py| self.provider.clone_ref(py));
+        let mut args = Some((self.projection.clone(), self.filters.clone(), self.limit));
+        let schema = self.schema.clone();
+        let mut iterator: Option<Py<PyIterator>> = None;
+        let mut finished = false;
+        let batches = std::iter::from_fn(move || {
+            if finished {
+                return None;
+            }
+            let next = Python::attach(|py| -> PyResult<Option<RecordBatch>> {
+                if let Some(args) = args.take() {
+                    let result = provider.bind(py).call_method1("scan", args)?;
+                    if let Ok(iter) = result.cast::<PyIterator>() {
+                        iterator = Some(iter.clone().unbind());
+                    } else {
+                        finished = true;
+                        return rows_to_record_batch(py, &schema, extract_rows(result)?).map(Some);
+                    }
+                }
+                let iter = iterator.as_ref().expect("scan returned an iterator");
+                let Some(item) = iter.bind(py).clone().next().transpose()? else {
+                    return Ok(None);
+                };
+                let batch = RecordBatch::from_pyarrow_bound(&item)?;
+                let actual = batch.schema();
+                if actual.fields().len() != schema.fields().len()
+                    || actual.fields().iter().zip(schema.fields()).any(|(a, b)| {
+                        a.name() != b.name() || a.data_type() != b.data_type()
+                    })
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "scan batch schema mismatch: expected {schema:?}, got {actual:?}"
+                    )));
+                }
+                // Preserve registered field metadata and row counts for zero-column batches.
+                let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+                RecordBatch::try_new_with_options(schema.clone(), batch.columns().to_vec(), &options)
+                    .map(Some)
+                    .map_err(|err| PyValueError::new_err(err.to_string()))
+            });
+            match next {
+                Ok(Some(batch)) => Some(Ok(batch)),
+                Ok(None) => { finished = true; None }
+                Err(err) => {
+                    finished = true;
+                    Some(Err(DataFusionError::External(Box::new(err))))
+                }
+            }
+        });
+        Box::pin(RecordBatchStreamAdapter::new(self.schema.clone(), futures::stream::iter(batches)))
     }
 }
 

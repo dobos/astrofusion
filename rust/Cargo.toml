@@ -1,5 +1,5 @@
 [package]
-name = "datafusion--py-reader"
+name = "datafusion-py-reader"
 version = "0.1.0"
 edition = "2024"
 
@@ -14,3 +14,5 @@ datafusion-datasource = "55.1"
 datafusion-ffi = "55.1"
 datafusion-python-util = "=55.0.0"
 pyo3 = "0.29"
+arrow-pyarrow = "59.2"
+futures = "0.3"

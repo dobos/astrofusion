@@ -254,6 +254,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrow-pyarrow"
+version = "59.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "607ff7de8bf0c873a005afb1ee470851960892544aac856d79a611ba85def1c1"
+dependencies = [
+ "arrow-array",
+ "arrow-data",
+ "arrow-schema",
+ "pyo3",
+]
+
+[[package]]
 name = "arrow-row"
 version = "59.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -702,18 +714,6 @@ dependencies = [
  "url",
  "uuid",
  "zstd",
-]
-
-[[package]]
-name = "datafusion--py-reader"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "datafusion",
- "datafusion-datasource",
- "datafusion-ffi",
- "datafusion-python-util",
- "pyo3",
 ]
 
 [[package]]
@@ -1391,6 +1391,20 @@ dependencies = [
  "datafusion-physical-expr-common",
  "datafusion-physical-plan",
  "log",
+]
+
+[[package]]
+name = "datafusion-py-reader"
+version = "0.1.0"
+dependencies = [
+ "arrow-pyarrow",
+ "async-trait",
+ "datafusion",
+ "datafusion-datasource",
+ "datafusion-ffi",
+ "datafusion-python-util",
+ "futures",
+ "pyo3",
 ]
 
 [[package]]
@@ -2393,7 +2407,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
