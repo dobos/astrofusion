@@ -56,7 +56,6 @@ class SimpleTest(unittest.TestCase):
 
     def test_empty_catalogue(self):
         ctx, _ = self.register([])
-
         self.assertEqual(query(ctx, "SELECT count(*) AS n FROM sources"), [{"n": 0}])
 
 if __name__ == "__main__":
