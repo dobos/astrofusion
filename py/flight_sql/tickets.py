@@ -1,13 +1,13 @@
 from dataclasses import dataclass
 from threading import Lock
-
 import pyarrow as pa
+import datafusion as df
 import uuid
 import time
 
 @dataclass(frozen=True)
 class QueryTicket:
-    plan: object
+    plan: df.DataFrame
     schema: pa.Schema
     created_at: float
     expires_at: float
@@ -20,7 +20,7 @@ class TicketRegistry:
         self.__lock = Lock()
         self.__ttl = ttl
 
-    def create(self, plan, schema: pa.Schema, owner: str | None = None) -> bytes:
+    def create(self, plan: df.DataFrame, schema: pa.Schema, owner: str | None = None) -> bytes:
         ticket_id = uuid.uuid4().bytes
         now = time.monotonic()
 

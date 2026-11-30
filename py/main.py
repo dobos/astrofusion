@@ -1,20 +1,75 @@
 import os
+import pyarrow.fs as pfs
+from dataclasses import dataclass
 from datafusion import SessionContext
+from engine.metadata_service import MetadataService
+from catalog_providers.registered_catalog_provider import RegisteredCatalogProvider
 from table_providers.csv_provider import CSVProvider, CSVConfig
+from table_providers.resolver import ProviderResolver
 
-if __name__ == "__main__":
-    ctx = SessionContext()
+@dataclass
+class AppSettings:
+    rustfs_endpoint: str
+    rustfs_access_key: str
+    rustfs_secret_key: str
+    aws_region: str
+    postgres_endpoint: str 
+    postgres_db_user: str
+    postgres_db_password: str
+    postgres_db_name: str
 
-    csv = CSVProvider(CSVConfig(
-        # source="C:\\Users\\User\\Downloads\\NGC6822_catalogue_for_pfs.dat",
-        source="C:\\Sajat\\ELTE\\25-26-2\\Adattárházak és adatbászányati technológiák\\Project\\train.csv",
-        size=os.path.getsize("C:\\Sajat\\ELTE\\25-26-2\\Adattárházak és adatbászányati technológiák\\Project\\train.csv"),
-        delimiter=",",
-        has_header=True,
-        comment_prefix="#"
-        )
+def get_app_settings() -> AppSettings:
+    AppSettings(
+        os.getenv("RUSTFS_ENDPOINT"),
+        os.getenv("RUSTFS_ACCESS_KEY"),
+        os.getenv("RUSTFS_SECRET_KEY"),
+        os.getenv("AWS_REGION"),
+        os.getenv("POSTGRES_ENDPOINT"),
+        os.getenv("POSTGRES_DB_USER"),
+        os.getenv("POSTGRES_DB_PASSWORD"),
+        os.getenv("POSTGRES_DB_NAME"),
     )
 
-    ctx.register_table("test_csv", csv)
+def connection_string(app_settings: AppSettings) -> str:
+    endpoint_split = app_settings.postgres_endpoint.split("//")[1].split(":")
+    return f"host={endpoint_split[0]} port={endpoint_split[1]} dbname={app_settings.postgres_db_name} user={app_settings.postgres_db_user} password={app_settings.postgres_db_password}"
 
-    ctx.sql("SELECT * FROM test_csv WHERE test_csv.\"Age\" < 30 LIMIT 10").show()
+def main() -> None:
+    # Get environment setup
+    app_settings = get_app_settings()
+
+    # Set up table provider resolver
+    filesystem = pfs.S3FileSystem(
+        access_key=app_settings.rustfs_access_key,
+        secret_key=app_settings.rustfs_secret_key,
+        endpoint_override=app_settings.rustfs_endpoint.split("//")[1],
+        scheme=app_settings.rustfs_endpoint.split("//")[0],
+        region=app_settings.aws_region,
+    )
+
+    resolver = ProviderResolver(filesystem)
+
+    resolver.register(
+        "csv",
+        CSVProvider,
+        CSVConfig
+    )
+
+    # Set up datafusion session context
+    with MetadataService(connection_string(), min_size=1, max_size=4) as metadata_service:
+        ctx = SessionContext()
+
+        for catalog in metadata_service.list_catalogs():
+            ctx.register_catalog_provider(
+                catalog.name,
+                RegisteredCatalogProvider(
+                    catalog_id=catalog.id,
+                    metadata=metadata_service,
+                    resolver=resolver,
+                )
+            )
+
+        ctx.sql("SELECT * FROM astrofusion.samples.sacramento_gyak LIMIT 15").show()
+
+if __name__ == "__main__":
+    main()
