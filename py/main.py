@@ -19,7 +19,7 @@ class AppSettings:
     postgres_db_name: str
 
 def get_app_settings() -> AppSettings:
-    AppSettings(
+    return AppSettings(
         os.getenv("RUSTFS_ENDPOINT"),
         os.getenv("RUSTFS_ACCESS_KEY"),
         os.getenv("RUSTFS_SECRET_KEY"),
@@ -43,7 +43,7 @@ def main() -> None:
         access_key=app_settings.rustfs_access_key,
         secret_key=app_settings.rustfs_secret_key,
         endpoint_override=app_settings.rustfs_endpoint.split("//")[1],
-        scheme=app_settings.rustfs_endpoint.split("//")[0],
+        scheme=app_settings.rustfs_endpoint.split("//")[0].strip(':'),
         region=app_settings.aws_region,
     )
 
@@ -56,7 +56,7 @@ def main() -> None:
     )
 
     # Set up datafusion session context
-    with MetadataService(connection_string(), min_size=1, max_size=4) as metadata_service:
+    with MetadataService(connection_string(app_settings), min_size=1, max_size=4) as metadata_service:
         ctx = SessionContext()
 
         for catalog in metadata_service.list_catalogs():
