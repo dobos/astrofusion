@@ -69,7 +69,12 @@ def main() -> None:
                 )
             )
 
-        ctx.sql("SELECT * FROM astrofusion.samples.sacramento_gyak LIMIT 15").show()
+        ctx.sql("""
+            SELECT *
+            FROM astrofusion.samples.sacramento_gyak
+            WHERE type = 'Condo'
+            LIMIT 15
+        """).show()
 
 if __name__ == "__main__":
     main()
