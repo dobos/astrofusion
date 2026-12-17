@@ -1,0 +1,81 @@
+from typing import Any
+
+import pyarrow as pa
+
+# Table metadata schemas for the Metadata Service
+
+METADATA_CATALOGS_SCHEMA = pa.schema([
+    pa.field("id", pa.string(), nullable=False),
+    pa.field("name", pa.string(), nullable=False),
+    pa.field("descriptor", pa.string(), nullable=True),
+])
+
+METADATA_SCHEMAS_SCHEMA = pa.schema([
+    pa.field("id", pa.string(), nullable=False),
+    pa.field("catalog_id", pa.string(), nullable=False),
+    pa.field("name", pa.string(), nullable=False),
+    pa.field("descriptor", pa.string(), nullable=True),
+])
+
+METADATA_TABLES_SCHEMA = pa.schema([
+    pa.field("id", pa.string(), nullable=False),
+    pa.field("schema_id", pa.string(), nullable=False),
+    pa.field("source_uri", pa.string(), nullable=False),
+    pa.field("provider_type", pa.string(), nullable=False),
+    pa.field("provider_config", pa.string(), nullable=False),
+    pa.field("arrow_schema", pa.binary(), nullable=False),
+    pa.field("created_at", pa.timestamp("us"), nullable=False),
+    pa.field("updated_at", pa.timestamp("us"), nullable=False),
+    pa.field("descriptor", pa.string(), nullable=True),
+])
+
+# Metadata schemas for Flight SQL commands
+
+FLIGHT_CATALOGS_SCHEMA = pa.schema([
+    pa.field("catalog_name", pa.string(), nullable=False),
+])
+
+FLIGHT_DB_SCHEMAS_SCHEMA = pa.schema([
+    pa.field("catalog_name", pa.string()),
+    pa.field("db_schema_name", pa.string(), nullable=False),
+])
+
+FLIGHT_TABLES_SCHEMA = pa.schema([
+    pa.field("catalog_name", pa.string()),
+    pa.field("db_schema_name", pa.string()),
+    pa.field("table_name", pa.string(), nullable=False),
+    pa.field("table_type", pa.string(), nullable=False),
+])
+
+FLIGHT_TABLES_WITH_SCHEMA = FLIGHT_TABLES_SCHEMA.append(
+    pa.field("table_schema", pa.binary(), nullable=False)
+)
+
+FLIGHT_TABLE_TYPES_SCHEMA = pa.schema([
+    pa.field("table_type", pa.string(), nullable=False),
+])
+
+FLIGHT_PRIMARY_KEYS_SCHEMA = pa.schema([
+    pa.field("catalog_name", pa.string()),
+    pa.field("db_schema_name", pa.string()),
+    pa.field("table_name", pa.string(), nullable=False),
+    pa.field("column_name", pa.string(), nullable=False),
+    pa.field("key_name", pa.string()),
+    pa.field("key_sequence", pa.int32(), nullable=False),
+])
+
+FLIGHT_FOREIGN_KEYS_SCHEMA = pa.schema([
+    pa.field("pk_catalog_name", pa.string()),
+    pa.field("pk_db_schema_name", pa.string()),
+    pa.field("pk_table_name", pa.string(), nullable=False),
+    pa.field("pk_column_name", pa.string(), nullable=False),
+    pa.field("fk_catalog_name", pa.string()),
+    pa.field("fk_db_schema_name", pa.string()),
+    pa.field("fk_table_name", pa.string(), nullable=False),
+    pa.field("fk_column_name", pa.string(), nullable=False),
+    pa.field("key_sequence", pa.int32(), nullable=False),
+    pa.field("fk_key_name", pa.string()),
+    pa.field("pk_key_name", pa.string()),
+    pa.field("update_rule", pa.uint8(), nullable=False),
+    pa.field("delete_rule", pa.uint8(), nullable=False),
+])

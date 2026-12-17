@@ -1,6 +1,6 @@
 from datafusion.catalog import CatalogProvider, SchemaProvider
 from uuid import UUID
-from engine.metadata_service import MetadataService
+from services.metadata_service import MetadataService
 from schema_providers.registered_schema_provider import RegisteredSchemaProvider
 from table_providers.resolver import ProviderResolver
 

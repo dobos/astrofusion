@@ -1,7 +1,9 @@
 import unittest
+from unittest.mock import patch
 
 from google.protobuf.any_pb2 import Any
 from google.protobuf.message import DecodeError
+from google.protobuf.wrappers_pb2 import StringValue
 
 from flight_sql.protocol import pack_message, unpack_message
 from flight_sql.proto import FlightSql_pb2 as sql
@@ -43,6 +45,7 @@ class ProtocolTest(unittest.TestCase):
             catalog="astronomy",
             db_schema_filter_pattern="public",
             table_name_filter_pattern="m%",
+            table_types=["TABLE"],
             include_schema=True,
         )
 
@@ -87,18 +90,124 @@ class ProtocolTest(unittest.TestCase):
             envelope.Is(command.DESCRIPTOR)
         )
 
-    def test_incorrect_message_type(self):
-        command = sql.CommandStatementQuery(
-            query="SELECT 1"
+    def test_legacy_message_type_is_ignored(self):
+        command = sql.CommandStatementQuery(query="SELECT 1")
+
+        decoded = unpack_message(
+            pack_message(command),
+            sql.CommandGetCatalogs,
         )
 
+        self.assertIsInstance(decoded, sql.CommandStatementQuery)
+        self.assertEqual(decoded, command)
+
+    def test_legacy_message_type_can_be_none(self):
+        command = sql.CommandGetCatalogs()
+        decoded = unpack_message(pack_message(command), None)
+
+        self.assertIsInstance(decoded, sql.CommandGetCatalogs)
+        self.assertEqual(decoded, command)
+
+    def test_all_metadata_command_types_roundtrip(self):
+        commands = (
+            sql.CommandGetCatalogs(),
+            sql.CommandGetDbSchemas(
+                catalog="astronomy",
+                db_schema_filter_pattern="gal%",
+            ),
+            sql.CommandGetTables(
+                catalog="astronomy",
+                db_schema_filter_pattern="gal%",
+                table_name_filter_pattern="m__",
+                table_types=["TABLE", "VIEW"],
+                include_schema=True,
+            ),
+            sql.CommandGetTableTypes(),
+            sql.CommandGetPrimaryKeys(
+                catalog="astronomy", db_schema="galaxies", table="m31"
+            ),
+            sql.CommandGetImportedKeys(
+                catalog="astronomy", db_schema="galaxies", table="m31"
+            ),
+            sql.CommandGetExportedKeys(
+                catalog="astronomy", db_schema="galaxies", table="m31"
+            ),
+            sql.CommandGetCrossReference(
+                pk_catalog="astronomy", pk_db_schema="galaxies", pk_table="m31",
+                fk_catalog="astronomy", fk_db_schema="galaxies", fk_table="m32",
+            ),
+        )
+
+        for command in commands:
+            with self.subTest(command=type(command).__name__):
+                # The dispatcher must use the envelope, not the legacy argument.
+                decoded = unpack_message(
+                    pack_message(command),
+                    sql.CommandStatementQuery,
+                )
+                self.assertIsInstance(decoded, type(command))
+                self.assertEqual(decoded, command)
+
+    def test_optional_field_presence_roundtrip(self):
+        for command in (
+            sql.CommandGetTables(),
+            sql.CommandGetTables(catalog=""),
+        ):
+            with self.subTest(command=command):
+                decoded = unpack_message(pack_message(command), None)
+
+                self.assertEqual(
+                    decoded.HasField("catalog"),
+                    command.HasField("catalog"),
+                )
+                self.assertEqual(decoded, command)
+
+    def test_unsupported_message_type(self):
+        # A valid Protobuf Any whose message type is not a Flight SQL command.
+        envelope = Any()
+        envelope.Pack(StringValue(value="unsupported"))
+        payload = envelope.SerializeToString()
+
+        with self.assertRaisesRegex(
+            NotImplementedError,
+            r"Unsupported Flight SQL command: google\.protobuf\.StringValue",
+        ):
+            unpack_message(payload, sql.CommandStatementQuery)
+
+    def test_unknown_type_url(self):
+        envelope = Any(
+            type_url="type.googleapis.com/arrow.flight.protocol.sql.UnknownCommand",
+            value=b"",
+        )
+
+        with self.assertRaisesRegex(NotImplementedError, "UnknownCommand"):
+            unpack_message(envelope.SerializeToString(), None)
+
+    def test_malformed_inner_message(self):
+        # Valid outer Any, but invalid serialized CommandStatementQuery.
+        envelope = Any()
+        envelope.Pack(sql.CommandStatementQuery(query="SELECT 1"))
+        envelope.value = b"\xff"
+
+        with self.assertRaises(DecodeError):
+            unpack_message(envelope.SerializeToString(), None)
+
+    def test_unpack_failure(self):
+        # With a known type URL, Unpack normally returns True or raises
+        # DecodeError. Mock its false return to exercise the defensive branch.
+        command = sql.CommandGetCatalogs()
         payload = pack_message(command)
 
-        with self.assertRaises(ValueError):
-            unpack_message(
-                payload,
-                sql.CommandGetCatalogs,
-            )
+        with patch("flight_sql.protocol.Any") as any_type:
+            envelope = any_type.return_value
+            envelope.TypeName.return_value = command.DESCRIPTOR.full_name
+            envelope.Unpack.return_value = False
+
+            with self.assertRaisesRegex(ValueError, "Invalid Flight SQL command"):
+                unpack_message(payload, None)
+
+            envelope.ParseFromString.assert_called_once_with(payload)
+            envelope.Unpack.assert_called_once()
 
     def test_malformed_payload(self):
         with self.assertRaises(DecodeError):
@@ -108,7 +217,8 @@ class ProtocolTest(unittest.TestCase):
             )
 
     def test_empty_payload(self):
-        with self.assertRaises(ValueError):
+        # An empty payload parses as an empty Any with no recognized type.
+        with self.assertRaises(NotImplementedError):
             unpack_message(
                 b"",
                 sql.CommandStatementQuery,

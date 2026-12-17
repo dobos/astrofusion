@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 from pyarrow import fs as pfs
 
-from engine.metadata_service import MetadataService
+from services.metadata_service import MetadataService
 from table_providers.csv_provider import CSVProvider, CSVConfig
 
 def parse_object_url(url: str) -> tuple[str, str]:

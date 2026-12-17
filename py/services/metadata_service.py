@@ -35,6 +35,22 @@ class TableMetadata:
     created_at: datetime
     updated_at: datetime
 
+
+@dataclass(frozen=True)
+class SchemaDiscoveryMetadata:
+    catalog_name: str
+    db_schema_name: str
+
+
+@dataclass(frozen=True)
+class TableDiscoveryMetadata:
+    catalog_name: str
+    db_schema_name: str
+    table_name: str
+    table_type: str
+    arrow_schema: pa.Schema | None = None
+
+
 class MetadataService:
     def __init__(self, conninfo: str = "", min_size: int | None = None, max_size: int | None = None):
         self.pool = ConnectionPool(
@@ -103,6 +119,13 @@ class MetadataService:
 
         data["arrow_schema"] = cls._deserialize_schema(data["arrow_schema"])
         return TableMetadata(**data)
+    
+    @classmethod
+    def _to_table_discovery_metadata(cls, row: dict) -> TableDiscoveryMetadata:
+        data = dict(row)
+
+        data["arrow_schema"] = cls._deserialize_schema(data["arrow_schema"])
+        return TableDiscoveryMetadata(**data)
 
     # --------------------------------------------------
     # Catalog operations
@@ -225,6 +248,29 @@ class MetadataService:
         )
 
         return [row["name"] for row in rows]
+
+    def discover_schemas(self, catalog: str | None = None, schema_pattern: str | None = None,) -> list[SchemaDiscoveryMetadata]:
+        params = []
+        query = """
+            SELECT c.name AS catalog_name, s.name AS db_schema_name
+            FROM public.schemas s
+            JOIN public.catalogs c
+                ON s.catalog_id = c.id
+            WHERE 1=1
+        """
+
+        if catalog is not None:
+            query += " AND c.name = %s"
+            params.append(catalog)
+
+        if schema_pattern is not None:
+            query += " AND s.name LIKE %s"
+            params.append(schema_pattern)
+
+        query += " ORDER BY c.name, s.name"
+
+        rows = self._fetch_all(query, tuple(params))
+        return [SchemaDiscoveryMetadata(**row) for row in rows]
 
     def delete_schema(self, schema_id: UUID) -> bool:
         count = self._execute(
@@ -372,6 +418,46 @@ class MetadataService:
         )
 
         return [row["name"] for row in rows]
+
+    def discover_tables(
+            self,
+            catalog: str | None = None,
+            schema_pattern: str | None = None,
+            table_pattern: str | None = None,
+            table_types: list[str] | None = None,
+    ) -> list[TableDiscoveryMetadata]:
+        params = []
+        query = """
+            SELECT c.name AS catalog_name, s.name AS db_schema_name, t.name AS table_name, 'TABLE' AS table_type, t.arrow_schema
+            FROM public.tables t
+            JOIN public.schemas s
+                ON t.schema_id = s.id
+            JOIN public.catalogs c
+                ON s.catalog_id = c.id
+            WHERE 1=1
+        """
+
+        # Currently, only "TABLE" is supported as a table type
+        if table_types and ("TABLE" not in table_types):
+            return []
+
+        if catalog is not None:
+            query += " AND c.name = %s"
+            params.append(catalog)
+
+        if schema_pattern is not None:
+            query += " AND s.name LIKE %s"
+            params.append(schema_pattern)
+
+        if table_pattern is not None:
+            query += " AND t.name LIKE %s"
+            params.append(table_pattern)
+
+
+        query += " ORDER BY c.name, s.name, t.name"
+
+        rows = self._fetch_all(query, tuple(params))
+        return [self._to_table_discovery_metadata(row) for row in rows]
 
     def table_exists(self, schema_id: UUID, name: str) -> bool:
         row = self._fetch_one(

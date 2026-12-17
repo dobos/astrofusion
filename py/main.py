@@ -2,7 +2,7 @@ import os
 import pyarrow.fs as pfs
 from dataclasses import dataclass
 from datafusion import SessionContext
-from engine.metadata_service import MetadataService
+from services.metadata_service import MetadataService
 from catalog_providers.registered_catalog_provider import RegisteredCatalogProvider
 from table_providers.csv_provider import CSVProvider, CSVConfig
 from table_providers.resolver import ProviderResolver

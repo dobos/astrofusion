@@ -3,7 +3,7 @@ import pyarrow.flight as flight
 import flight_sql.protocol as proto
 
 from datafusion import SessionContext
-from engine.query_service import QueryService
+from services.query_service import QueryService
 from flight_sql.tickets import TicketRegistry
 from flight_sql.proto import FlightSql_pb2 as sql
 from google.protobuf.any_pb2 import Any

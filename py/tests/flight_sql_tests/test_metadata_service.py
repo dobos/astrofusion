@@ -8,11 +8,13 @@ from psycopg.errors import (
     ForeignKeyViolation,
     CheckViolation,
 )
-from engine.metadata_service import (
+from services.metadata_service import (
     MetadataService,
     CatalogMetadata,
     SchemaMetadata,
-    TableMetadata
+    TableMetadata,
+    SchemaDiscoveryMetadata,
+    TableDiscoveryMetadata,
 )
 
 def connection_string() -> str:
@@ -304,6 +306,114 @@ class MetadataServiceTest(unittest.TestCase):
                 catalog_id=uuid.uuid4(),
                 name="invalid",
             )
+
+    # --------------------------------------------------
+    # Schema discovery
+    # --------------------------------------------------
+
+    def test_discover_schemas_without_filters(self):
+        expected = SchemaDiscoveryMetadata(
+            catalog_name=self.catalog.name,
+            db_schema_name=self.schema.name,
+        )
+
+        # The test DB can contain unrelated catalogs.
+        self.assertIn(expected, self.metadata.discover_schemas())
+
+    def test_discover_schemas_catalog_filter(self):
+        self.metadata.create_schema(self.catalog.id, "stars")
+        other_catalog = self.create_catalog()
+        self.metadata.create_schema(other_catalog.id, self.schema.name)
+
+        self.assertEqual(
+            self.metadata.discover_schemas(catalog=self.catalog.name),
+            [
+                SchemaDiscoveryMetadata(self.catalog.name, "galaxies"),
+                SchemaDiscoveryMetadata(self.catalog.name, "stars"),
+            ],
+        )
+
+    def test_discover_schemas_pattern_filter(self):
+        # Use a unique prefix to test pattern-only discovery across catalogs.
+        prefix = f"discovery{uuid.uuid4().hex}"
+        other_catalog = self.create_catalog()
+
+        self.metadata.create_schema(self.catalog.id, prefix + "1")
+        self.metadata.create_schema(other_catalog.id, prefix + "2")
+        self.metadata.create_schema(self.catalog.id, prefix + "10")
+
+        for wildcard, expected_names in (
+            ("_", {prefix + "1", prefix + "2"}),
+            ("%", {prefix + "1", prefix + "2", prefix + "10"}),
+        ):
+            with self.subTest(wildcard=wildcard):
+                results = self.metadata.discover_schemas(
+                    schema_pattern=prefix + wildcard,
+                )
+                self.assertEqual(
+                    {row.db_schema_name for row in results},
+                    expected_names,
+                )
+                self.assertEqual(len(results), len(expected_names))
+                self.assertTrue(
+                    all(isinstance(row, SchemaDiscoveryMetadata) for row in results)
+                )
+
+    def test_discover_schemas_combined_filters(self):
+        self.metadata.create_schema(self.catalog.id, "galaxies_archive")
+        self.metadata.create_schema(self.catalog.id, "stars")
+        other_catalog = self.create_catalog()
+        self.metadata.create_schema(other_catalog.id, "galaxies")
+
+        self.assertEqual(
+            self.metadata.discover_schemas(
+                catalog=self.catalog.name,
+                schema_pattern="gal%",
+            ),
+            [
+                SchemaDiscoveryMetadata(self.catalog.name, "galaxies"),
+                SchemaDiscoveryMetadata(self.catalog.name, "galaxies_archive"),
+            ],
+        )
+
+    def test_discover_schemas_no_matches(self):
+        empty_catalog = self.create_catalog()
+
+        for filters in (
+            {"catalog": empty_catalog.name},
+            {"catalog": f"missing_{uuid.uuid4().hex}"},
+            {"catalog": ""},
+            {"catalog": self.catalog.name, "schema_pattern": ""},
+            {"catalog": self.catalog.name, "schema_pattern": "missing%"},
+            # Catalog names are exact matches, not patterns.
+            {"catalog": self.catalog.name + "%"},
+        ):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.metadata.discover_schemas(**filters), [])
+
+    def test_discover_schemas_ordered_by_catalog_then_schema(self):
+        other_catalog = self.create_catalog()
+        first, second = sorted(
+            (self.catalog, other_catalog), key=lambda catalog: catalog.name
+        )
+        self.metadata.create_schema(first.id, "z_last")
+        self.metadata.create_schema(second.id, "a_first")
+
+        # Restrict the assertion to our own test catalogs without depending
+        # on what other catalogs already exist in the test database.
+        names = {first.name, second.name}
+        results = [
+            (row.catalog_name, row.db_schema_name)
+            for row in self.metadata.discover_schemas()
+            if row.catalog_name in names
+        ]
+
+        expected = sorted([
+            (self.catalog.name, self.schema.name),
+            (first.name, "z_last"),
+            (second.name, "a_first"),
+        ])
+        self.assertEqual(results, expected)
 
     # --------------------------------------------------
     # Table operations
@@ -644,6 +754,221 @@ class MetadataServiceTest(unittest.TestCase):
                 check_metadata=True,
             )
         )
+
+    # --------------------------------------------------
+    # Table discovery
+    # --------------------------------------------------
+
+    def test_discover_tables_without_filters(self):
+        table = self.create_table()
+
+        result = next(
+            row for row in self.metadata.discover_tables()
+            if (
+                row.catalog_name,
+                row.db_schema_name,
+                row.table_name,
+            ) == (self.catalog.name, self.schema.name, table.name)
+        )
+
+        self.assertIsInstance(result, TableDiscoveryMetadata)
+        self.assertEqual(result.table_type, "TABLE")
+        self.assertIsInstance(result.arrow_schema, pa.Schema)
+        self.assertTrue(
+            result.arrow_schema.equals(table.arrow_schema, check_metadata=True)
+        )
+
+    def test_discover_tables_catalog_filter(self):
+        table = self.create_table()
+        other_catalog = self.create_catalog()
+        other_schema = self.metadata.create_schema(
+            other_catalog.id, self.schema.name
+        )
+        self.create_table(name=table.name, schema_id=other_schema.id)
+
+        results = self.metadata.discover_tables(catalog=self.catalog.name)
+
+        self.assertEqual(
+            results,
+            [TableDiscoveryMetadata(
+                self.catalog.name, self.schema.name,
+                table.name, "TABLE", table.arrow_schema,
+            )],
+        )
+
+    def test_discover_tables_schema_pattern_filter(self):
+        # A unique schema name lets this exercise the schema-only filter.
+        prefix = f"discovery{uuid.uuid4().hex}"
+        target_schema = self.metadata.create_schema(self.catalog.id, prefix + "1")
+        other_schema = self.metadata.create_schema(self.catalog.id, prefix + "10")
+        self.create_table(name="matching", schema_id=target_schema.id)
+        self.create_table(name="excluded", schema_id=other_schema.id)
+        self.create_table(name="unrelated")
+
+        results = self.metadata.discover_tables(schema_pattern=prefix + "_")
+
+        self.assertEqual(
+            [(r.catalog_name, r.db_schema_name, r.table_name) for r in results],
+            [(self.catalog.name, target_schema.name, "matching")],
+        )
+
+    def test_discover_tables_table_pattern_filter(self):
+        # Use a unique prefix: the query intentionally spans all catalogs.
+        prefix = f"discovery{uuid.uuid4().hex}"
+        names = [prefix + "1", prefix + "2", prefix + "10"]
+        for name in names:
+            self.create_table(name=name)
+
+        for wildcard, expected_names in (
+            ("_", names[:2]),
+            ("%", names),
+        ):
+            with self.subTest(wildcard=wildcard):
+                results = self.metadata.discover_tables(
+                    table_pattern=prefix + wildcard,
+                )
+                self.assertEqual(
+                    [row.table_name for row in results],
+                    sorted(expected_names),
+                )
+                self.assertTrue(
+                    all(row.catalog_name == self.catalog.name for row in results)
+                )
+
+    def test_discover_tables_combined_filters(self):
+        self.create_table(name="m31")
+        self.create_table(name="m32")
+        self.create_table(name="ngc6822")
+
+        other_schema = self.metadata.create_schema(self.catalog.id, "stars")
+        self.create_table(name="m31", schema_id=other_schema.id)
+
+        other_catalog = self.create_catalog()
+        remote_schema = self.metadata.create_schema(
+            other_catalog.id, self.schema.name
+        )
+        self.create_table(name="m31", schema_id=remote_schema.id)
+
+        results = self.metadata.discover_tables(
+            catalog=self.catalog.name,
+            schema_pattern="gal%",
+            table_pattern="m__",
+        )
+
+        self.assertEqual(
+            [(r.catalog_name, r.db_schema_name, r.table_name) for r in results],
+            [
+                (self.catalog.name, self.schema.name, "m31"),
+                (self.catalog.name, self.schema.name, "m32"),
+            ],
+        )
+
+    def test_discover_tables_no_matches(self):
+        self.create_table()
+        empty_catalog = self.create_catalog()
+        self.metadata.create_schema(empty_catalog.id, "empty")
+
+        for filters in (
+            {"catalog": empty_catalog.name},
+            {"catalog": f"missing_{uuid.uuid4().hex}"},
+            {"catalog": ""},
+            {"catalog": self.catalog.name + "%"},
+            {"catalog": self.catalog.name, "schema_pattern": ""},
+            {"catalog": self.catalog.name, "schema_pattern": "missing%"},
+            {"catalog": self.catalog.name, "table_pattern": ""},
+            {"catalog": self.catalog.name, "table_pattern": "missing%"},
+        ):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.metadata.discover_tables(**filters), [])
+
+    def test_discover_tables_table_types(self):
+        table = self.create_table()
+
+        # Flight SQL: omitted or empty types mean no restriction.
+        # The current registry exposes every registered object as TABLE,
+        # regardless of its underlying reader/provider type.
+        for types, expected_names in (
+            (None, [table.name]),
+            ([], [table.name]),
+            (["TABLE"], [table.name]),
+            (["VIEW"], []),
+            (["VIEW", "TABLE"], [table.name]),
+            (["csv"], []),
+        ):
+            with self.subTest(table_types=types):
+                results = self.metadata.discover_tables(
+                    catalog=self.catalog.name,
+                    table_types=types,
+                )
+                self.assertEqual(
+                    [row.table_name for row in results], expected_names
+                )
+                self.assertTrue(
+                    all(row.table_type == "TABLE" for row in results)
+                )
+
+    def test_discover_tables_arrow_schema_roundtrip(self):
+        schema = pa.schema(
+            [
+                pa.field(
+                    "source_id", pa.int64(), nullable=False,
+                    metadata={b"unit": b"identifier"},
+                ),
+                pa.field("flux", pa.list_(pa.float64())),
+            ],
+            metadata={b"dataset": b"astronomy"},
+        )
+        table = self.create_table(arrow_schema=schema)
+
+        results = self.metadata.discover_tables(
+            catalog=self.catalog.name,
+            table_pattern=table.name,
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertIsInstance(results[0].arrow_schema, pa.Schema)
+        self.assertTrue(
+            results[0].arrow_schema.equals(schema, check_metadata=True)
+        )
+
+    def test_discover_tables_ordered_by_catalog_schema_and_table(self):
+        other_catalog = self.create_catalog()
+        first, second = sorted(
+            (self.catalog, other_catalog), key=lambda catalog: catalog.name
+        )
+        first_schema = self.metadata.create_schema(first.id, "a_first")
+        later_schema = self.metadata.create_schema(first.id, "z_last")
+        second_schema = self.metadata.create_schema(second.id, "a_first")
+
+        fixtures = (
+            (first, first_schema, "z_table"),
+            (first, first_schema, "m_table"),
+            (first, later_schema, "a_table"),
+            (second, second_schema, "a_table"),
+        )
+
+        for _, schema, name in fixtures:
+            self.create_table(name=name, schema_id=schema.id)
+
+        catalog_names = {first.name, second.name}
+        results = [
+            (row.catalog_name, row.db_schema_name, row.table_name, row.table_type)
+            for row in self.metadata.discover_tables()
+            if row.catalog_name in catalog_names
+        ]
+        expected = sorted(
+            (catalog.name, schema.name, name, "TABLE")
+            for catalog, schema, name in fixtures
+        )
+        self.assertEqual(results, expected)
+
+    def test_discovery_filters_are_parameter_bound(self):
+        self.create_table()
+
+        # SQL-looking text is legal input and must remain a literal value.
+        injected = self.catalog.name + "' OR 1=1 --"
+        self.assertEqual(self.metadata.discover_schemas(catalog=injected), [])
+        self.assertEqual(self.metadata.discover_tables(catalog=injected), [])
 
     # --------------------------------------------------
     # Table updates

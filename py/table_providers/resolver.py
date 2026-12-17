@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from engine.metadata_service import TableMetadata
+from services.metadata_service import TableMetadata
 from pyarrow import fs
 from typing import Any
 
