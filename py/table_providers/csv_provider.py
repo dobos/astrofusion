@@ -17,25 +17,25 @@ class CSVConfig:
 
 class CSVProvider(PythonTableProvider):
     def __init__(self, filesystem: pfs.FileSystem, path: str, schema: pa.Schema = None, config: CSVConfig = None):
-        self.__filesystem = filesystem
-        self.__path = path
-        self.__schema = schema
-        self.__config = config
+        self._filesystem = filesystem
+        self._path = path
+        self._schema = schema
+        self._config = config
 
-    def __skip_comment(self, row):
-        if self.__config.comment_prefix and row.text.startswith(self.__config.comment_prefix):
+    def _skip_comment(self, row):
+        if self._config.comment_prefix and row.text.startswith(self._config.comment_prefix):
             return 'skip'
         else:
             return 'error'
-    def __open_reader(self, source):
+    def _open_reader(self, source):
         read_options = pc.ReadOptions(
             block_size = 1024 * 1024,
-            autogenerate_column_names = not self.__config.has_header,
+            autogenerate_column_names = not self._config.has_header,
         )
 
         parse_options = pc.ParseOptions(
-            delimiter=self.__config.delimiter,
-            invalid_row_handler=self.__skip_comment
+            delimiter=self._config.delimiter,
+            invalid_row_handler=self._skip_comment
         )
 
         return pc.open_csv(
@@ -46,14 +46,14 @@ class CSVProvider(PythonTableProvider):
 
 
     def schema(self):
-        if self.__schema is None:
-            with self.__filesystem.open_input_stream(self.__path) as source: 
-                with self.__open_reader(source) as reader:
-                    self.__schema = reader.schema
+        if self._schema is None:
+            with self._filesystem.open_input_stream(self._path) as source: 
+                with self._open_reader(source) as reader:
+                    self._schema = reader.schema
 
-        return self.__schema
+        return self._schema
 
     def scan(self, projection=None, filters=None, limit=None):
-        with self.__filesystem.open_input_stream(self.__path) as source:
-            with self.__open_reader(source) as reader:
+        with self._filesystem.open_input_stream(self._path) as source:
+            with self._open_reader(source) as reader:
                 yield from reader

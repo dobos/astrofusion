@@ -23,7 +23,7 @@ def pack_message(message) -> bytes:
     return envelope.SerializeToString()
 
 
-def unpack_message(payload: bytes, message_type_o):
+def unpack_message(payload: bytes, message_type_o = None):
     envelope = Any()
     envelope.ParseFromString(payload)
 

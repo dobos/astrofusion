@@ -5,7 +5,8 @@ class QueryService:
     def __init__(self, ctx: df.SessionContext):
         self.ctx = ctx
         self.options = (
-            df.SQLOptions().with_allow_ddl(False)
+            df.SQLOptions()
+                .with_allow_ddl(False)
                 .with_allow_dml(False)
                 .with_allow_statements(False)
         )
