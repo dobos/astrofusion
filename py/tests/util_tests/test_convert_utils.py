@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import pyarrow as pa
 
-from utils.convert_utils import dataclasses_to_table
+from flight_sql.utils.convert_utils import dataclasses_to_table
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,6 @@
+datafusion==55.0.0
+pyarrow==26.0.1
+numpy==2.5.0
+protobuf==7.36.2
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3

@@ -8,9 +8,11 @@ from flight_sql.schemas import (
     FLIGHT_TABLE_TYPES_SCHEMA,
     FLIGHT_PRIMARY_KEYS_SCHEMA,
     FLIGHT_FOREIGN_KEYS_SCHEMA,
+    FLIGHT_SQL_INFO_SCHEMA,
 )
 from services.metadata_service import MetadataService
-from utils.convert_utils import dataclasses_to_table
+from flight_sql.utils.convert_utils import dataclasses_to_table
+from flight_sql.utils.sql_info_utils import SQL_INFO_DICT, build_dense_union_array
 
 class MetadataHandler:
     COMMAND_TYPES = (
@@ -22,6 +24,7 @@ class MetadataHandler:
         sql.CommandGetImportedKeys,
         sql.CommandGetExportedKeys,
         sql.CommandGetCrossReference,
+        sql.CommandGetSqlInfo
     )
 
     def __init__(self, metadata_service: MetadataService):
@@ -60,6 +63,9 @@ class MetadataHandler:
 
         if isinstance(command, (sql.CommandGetImportedKeys, sql.CommandGetExportedKeys, sql.CommandGetCrossReference)):
             return FLIGHT_FOREIGN_KEYS_SCHEMA
+
+        if isinstance(command, sql.CommandGetSqlInfo):
+            return FLIGHT_SQL_INFO_SCHEMA
 
         raise NotImplementedError(type(command).__name__)
 
@@ -117,6 +123,14 @@ class MetadataHandler:
         if isinstance(command, (sql.CommandGetPrimaryKeys, sql.CommandGetImportedKeys, sql.CommandGetExportedKeys, sql.CommandGetCrossReference)):
             return pa.Table.from_batches(
                 [],
+                schema=self.get_schema(command),
+            )
+
+        if isinstance(command, sql.CommandGetSqlInfo):
+            values = SQL_INFO_DICT
+
+            return pa.Table.from_arrays(
+                build_dense_union_array(values.items()),
                 schema=self.get_schema(command),
             )
 

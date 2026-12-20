@@ -9,7 +9,7 @@ import pyarrow.flight as flight
 from datafusion import SessionContext
 from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.protocol import pack_message, unpack_message
-from flight_sql.server import FlightSQLServer
+from flight_sql.server import FlightLakeServer
 from flight_sql.schemas import (
     FLIGHT_CATALOGS_SCHEMA,
     FLIGHT_DB_SCHEMAS_SCHEMA,
@@ -19,6 +19,8 @@ from flight_sql.schemas import (
     FLIGHT_TABLES_WITH_SCHEMA,
     FLIGHT_TABLE_TYPES_SCHEMA,
 )
+from flight_sql.tickets import TicketRegistry
+from services.query_service import QueryService
 from services.metadata_service import (
     CatalogMetadata,
     MetadataService,
@@ -27,44 +29,47 @@ from services.metadata_service import (
 )
 
 
-class FlightSQLServerTest(unittest.TestCase):
+class _FlightServerFixture(unittest.TestCase):
+    """Give each test class its own server, dependencies and loopback client."""
 
     @classmethod
     def setUpClass(cls):
-        # Create the shared DataFusion context.
+        super().setUpClass()
         cls.ctx = SessionContext()
+        cls.query_service = QueryService(cls.ctx)
+        cls.metadata = create_autospec(MetadataService, instance=True, spec_set=True)
+        cls.ticket_registry = TicketRegistry()
 
-        # Register a small test table.
+        cls.server = FlightLakeServer(
+            location="grpc://127.0.0.1:0",
+            query_service=cls.query_service,
+            metadata_service=cls.metadata,
+            ticket_registry=cls.ticket_registry,
+        )
+        cls.addClassCleanup(cls.server.shutdown)
+
+        cls.client = flight.FlightClient(f"grpc://127.0.0.1:{cls.server.port}")
+        cls.addClassCleanup(cls.client.close)
+        cls.client.wait_for_available(timeout=5)
+        cls.options = flight.FlightCallOptions(timeout=5)
+
+    def setUp(self):
+        super().setUp()
+        self.metadata.reset_mock(return_value=True, side_effect=True)
+
+
+class FlightLakeServerTest(_FlightServerFixture):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # A table registered after server startup must be visible to the
+        # injected QueryService through the same DataFusion context.
         batch = pa.record_batch({
             "id": [1, 2, 3],
             "name": ["M31", "M32", "NGC6822"],
         })
-
-        cls.ctx.register_record_batches(
-            "test_table",
-            [[batch]],
-        )
-
-        # Let the OS assign an available port.
-        cls.server = FlightSQLServer(
-            ctx=cls.ctx,
-            location="grpc://127.0.0.1:0",
-        )
-
-        cls.addClassCleanup(cls.server.shutdown)
-
-        # Initialize the external Flight client.
-        cls.client = flight.FlightClient(
-            f"grpc://127.0.0.1:{cls.server.port}"
-        )
-
-        cls.addClassCleanup(cls.client.close)
-
-        cls.client.wait_for_available(timeout=5)
-
-        cls.options = flight.FlightCallOptions(
-            timeout=5
-        )
+        cls.ctx.register_record_batches("test_table", [[batch]])
 
     def request_flight_info(self, query: str) -> flight.FlightInfo:
         command = sql.CommandStatementQuery(query=query)
@@ -83,20 +88,26 @@ class FlightSQLServerTest(unittest.TestCase):
         self.assertLessEqual(self.server.port, 65535)
 
     def test_shared_session_context(self):
-        self.assertIs(
-            self.server.ctx,
-            self.ctx,
-        )
+        info = self.request_flight_info("SELECT id, name FROM test_table ORDER BY id")
+        result = self.client.do_get(
+            info.endpoints[0].ticket, options=self.options
+        ).read_all()
+        self.assertEqual(result.column("id").to_pylist(), [1, 2, 3])
+        self.assertEqual(result.column("name").to_pylist(), ["M31", "M32", "NGC6822"])
 
     def test_registered_table_accessible(self):
-        result = self.server.ctx.sql(
-            "SELECT COUNT(*) AS row_count FROM test_table"
-        ).collect()
+        info = self.request_flight_info("SELECT COUNT(*) AS row_count FROM test_table")
+        result = self.client.do_get(
+            info.endpoints[0].ticket, options=self.options
+        ).read_all()
+        self.assertEqual(result.to_pylist(), [{"row_count": 3}])
 
-        self.assertEqual(
-            result[0].column(0)[0].as_py(),
-            3,
-        )
+    def test_injected_ticket_registry_stores_query(self):
+        info = self.request_flight_info("SELECT id FROM test_table")
+        ticket = unpack_message(info.endpoints[0].ticket.ticket)
+        registered = self.ticket_registry.get(ticket.statement_handle)
+        self.assertIsNotNone(registered)
+        self.assertEqual(registered.schema, info.schema)
 
     def test_client_connection(self):
         self.client.wait_for_available(timeout=5)
@@ -410,14 +421,19 @@ class FlightSQLServerTest(unittest.TestCase):
                 with self.assertRaises(pa.ArrowInvalid):
                     self.client.get_flight_info(descriptor, options=self.options)
 
-    def test_metadata_requires_configuration(self):
-        descriptor = flight.FlightDescriptor.for_command(
-            pack_message(sql.CommandGetCatalogs())
-        )
-        for rpc in (self.client.get_flight_info, self.client.get_schema):
-            with self.subTest(rpc=rpc):
-                with self.assertRaises(pa.ArrowNotImplementedError):
-                    rpc(descriptor, options=self.options)
+    def test_constructor_requires_all_dependencies(self):
+        dependencies = {
+            "query_service": self.query_service,
+            "metadata_service": self.metadata,
+            "ticket_registry": self.ticket_registry,
+        }
+        for missing in dependencies:
+            with self.subTest(missing=missing):
+                kwargs = dependencies.copy()
+                del kwargs[missing]
+                with self.assertRaisesRegex(TypeError, missing):
+                    server = FlightLakeServer(location="grpc://127.0.0.1:0", **kwargs)
+                    self.addCleanup(server.shutdown)
 
     def test_rejects_unsupported_commands(self):
         unknown = Any(type_url="type.googleapis.com/example.Unknown")
@@ -434,25 +450,8 @@ class FlightSQLServerTest(unittest.TestCase):
                     rpc(descriptor, options=self.options)
 
 
-class FlightSQLMetadataServerTest(unittest.TestCase):
+class FlightSQLMetadataServerTest(_FlightServerFixture):
     """Exercise Flight RPCs with a real handler and a mocked PostgreSQL service."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.metadata = create_autospec(MetadataService, instance=True, spec_set=True)
-        cls.server = FlightSQLServer(
-            SessionContext(),
-            "grpc://127.0.0.1:0",
-            metadata_service=cls.metadata,
-        )
-        cls.addClassCleanup(cls.server.shutdown)
-        cls.client = flight.FlightClient(f"grpc://127.0.0.1:{cls.server.port}")
-        cls.addClassCleanup(cls.client.close)
-        cls.client.wait_for_available(timeout=5)
-        cls.options = flight.FlightCallOptions(timeout=5)
-
-    def setUp(self):
-        self.metadata.reset_mock(return_value=True, side_effect=True)
 
     def read_metadata(self, command, expected_schema):
         payload = pack_message(command)

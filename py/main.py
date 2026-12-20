@@ -9,6 +9,9 @@ from table_providers.resolver import ProviderResolver
 
 @dataclass
 class AppSettings:
+    server_name: str
+    version: str
+    dialect_capabilities: str
     rustfs_endpoint: str
     rustfs_access_key: str
     rustfs_secret_key: str
@@ -20,6 +23,9 @@ class AppSettings:
 
 def get_app_settings() -> AppSettings:
     return AppSettings(
+        "TODO",
+        "TODO",
+        "TODO",
         os.getenv("RUSTFS_ENDPOINT"),
         os.getenv("RUSTFS_ACCESS_KEY"),
         os.getenv("RUSTFS_SECRET_KEY"),

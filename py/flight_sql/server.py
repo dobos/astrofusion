@@ -1,6 +1,5 @@
 import pyarrow as pa
 import pyarrow.flight as flight
-from datafusion import SessionContext
 from google.protobuf.any_pb2 import Any
 from google.protobuf.message import DecodeError, Message
 
@@ -8,25 +7,26 @@ import flight_sql.protocol as proto
 from flight_sql.handlers.metadata_handler import MetadataHandler
 from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.tickets import TicketRegistry
+from flight_sql.utils.sql_info_utils import dataclasses_to_table
 from services.metadata_service import MetadataService
 from services.query_service import QueryService
 
 
-class FlightSQLServer(flight.FlightServerBase):
+class FlightLakeServer(flight.FlightServerBase):
     SERVER_LOCATION = "grpc://0.0.0.0:8815"
 
     def __init__(
         self,
-        ctx: SessionContext,
         location: str = SERVER_LOCATION,
         *,
+        query_service: QueryService,
         metadata_service: MetadataService,
+        ticket_registry: TicketRegistry
     ):
         """Use the caller's metadata service and pool for discovery, if supplied."""
         super().__init__(location)
-        self.ctx = ctx
-        self._query_service = QueryService(ctx)
-        self._ticket_registry = TicketRegistry()
+        self._query_service = query_service
+        self._ticket_registry = ticket_registry
         self._metadata_handler = MetadataHandler(metadata_service)
 
     @staticmethod

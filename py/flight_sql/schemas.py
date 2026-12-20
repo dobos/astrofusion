@@ -1,6 +1,5 @@
-from typing import Any
-
 import pyarrow as pa
+from flight_sql.utils.sql_info_utils import SQL_INFO_DENSE_UNION_TYPE
 
 # Table metadata schemas for the Metadata Service
 
@@ -78,4 +77,9 @@ FLIGHT_FOREIGN_KEYS_SCHEMA = pa.schema([
     pa.field("pk_key_name", pa.string()),
     pa.field("update_rule", pa.uint8(), nullable=False),
     pa.field("delete_rule", pa.uint8(), nullable=False),
+])
+
+FLIGHT_SQL_INFO_SCHEMA = pa.schema([
+    pa.field("info_name", pa.uint32(), nullable=False),
+    pa.field("value", SQL_INFO_DENSE_UNION_TYPE, nullable=False),
 ])
