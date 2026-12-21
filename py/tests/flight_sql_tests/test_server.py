@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.flight as flight
 
 from datafusion import SessionContext
+from flight_sql.handlers.prepared_statement_handler import PreparedStatementHandler
 from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.protocol import pack_message, unpack_message
 from flight_sql.server import FlightLakeServer
@@ -39,12 +40,14 @@ class _FlightServerFixture(unittest.TestCase):
         cls.query_service = QueryService(cls.ctx)
         cls.metadata = create_autospec(MetadataService, instance=True, spec_set=True)
         cls.ticket_registry = TicketRegistry()
+        cls.prepared_statement_handler = PreparedStatementHandler()
 
         cls.server = FlightLakeServer(
             location="grpc://127.0.0.1:0",
             query_service=cls.query_service,
             metadata_service=cls.metadata,
             ticket_registry=cls.ticket_registry,
+            prepared_statement_handler=cls.prepared_statement_handler,
         )
         cls.addClassCleanup(cls.server.shutdown)
 

@@ -1,14 +1,27 @@
+# Exclude everything by default
 **
+
+# Docker configuration
 !Dockerfile
-!check_flight.py
 !requirements.txt
-!Cargo.toml
-!Cargo.lock
-!pyproject.toml
-!src/
-!src/**
+
+# Rust project
+!rust/
+!rust/Cargo.toml
+!rust/Cargo.lock
+!rust/pyproject.toml
+!rust/src/
+!rust/src/**
+
+# Python application
 !py/
 !py/**
+
+# Scripts
+!scripts/
+!scripts/check_flight.py
+
+# Exclude development artifacts and secrets
 **/.env*
 **/.git
 **/.venv
@@ -20,3 +33,4 @@
 **/*.key
 **/credentials
 **/secrets
+**/target/

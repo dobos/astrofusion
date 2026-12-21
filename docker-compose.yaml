@@ -2,7 +2,7 @@ services:
 
   rustfs:
     image: rustfs/rustfs:latest
-    container_name: data-lake-rustfs
+    container_name: flightlake-rustfs
     restart: unless-stopped
     command: --console-address ":9001"
     environment:
@@ -16,7 +16,7 @@ services:
 
   postgres:
     image: postgres:latest
-    container_name: data-lake-postgres
+    container_name: flightlake-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_DB_USER}
@@ -31,3 +31,24 @@ services:
       interval: 5s
       timeout: 5s
       retries: 15
+
+  server:
+      build:
+        context: .
+        target: runtime
+      depends_on:
+        - rustfs
+        - postgres
+      environment:
+        RUSTFS_ENDPOINT: ${RUSTFS_ENDPOINT}
+        RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+        RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+        AWS_REGION: ${AWS_REGION}
+        POSTGRES_ENDPOINT: ${POSTGRES_ENDPOINT}
+        POSTGRES_DB_USER: ${POSTGRES_DB_USER}
+        POSTGRES_DB_PASSWORD: ${POSTGRES_DB_PASSWORD}
+        POSTGRES_DB_NAME: ${POSTGRES_DB_NAME}
+      ports:
+        - "8815:8815"
+      init: true
+      stop_grace_period: 30s

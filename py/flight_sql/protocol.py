@@ -14,6 +14,7 @@ SUPPORTED_COMMANDS = {
         sql.CommandGetImportedKeys,
         sql.CommandGetExportedKeys,
         sql.CommandGetCrossReference,
+        sql.CommandPreparedStatementQuery,
     )
 }
 

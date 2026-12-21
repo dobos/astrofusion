@@ -66,7 +66,7 @@ class MetadataService:
         self.pool.open()
 
         try:
-            self.pool.wait(timeout=10)
+            self.pool.wait(timeout=15)
 
         except Exception:
             self.pool.close()

@@ -5,9 +5,9 @@ from google.protobuf.message import DecodeError, Message
 
 import flight_sql.protocol as proto
 from flight_sql.handlers.metadata_handler import MetadataHandler
+from flight_sql.handlers.prepared_statement_handler import PreparedStatementHandler
 from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.tickets import TicketRegistry
-from flight_sql.utils.sql_info_utils import dataclasses_to_table
 from services.metadata_service import MetadataService
 from services.query_service import QueryService
 
@@ -21,13 +21,15 @@ class FlightLakeServer(flight.FlightServerBase):
         *,
         query_service: QueryService,
         metadata_service: MetadataService,
-        ticket_registry: TicketRegistry
+        ticket_registry: TicketRegistry,
+        prepared_statement_handler: PreparedStatementHandler,
     ):
         """Use the caller's metadata service and pool for discovery, if supplied."""
         super().__init__(location)
         self._query_service = query_service
         self._ticket_registry = ticket_registry
         self._metadata_handler = MetadataHandler(metadata_service)
+        self._prepared_statement_handler = prepared_statement_handler
 
     @staticmethod
     def _decode(payload: bytes, *, ticket: bool = False) -> Message:
@@ -81,6 +83,12 @@ class FlightLakeServer(flight.FlightServerBase):
         except Exception as exc:
             raise pa.ArrowInvalid(f"Query planning failed: {exc}") from exc
 
+    def _resolve_query(self, command: sql.CommandStatementQuery | sql.CommandPreparedStatementQuery):
+        if isinstance(command, sql.CommandPreparedStatementQuery):
+            return self._prepared_statement_handler.resolve(command)
+
+        return self._plan_statement(command)
+
     def get_flight_info(
         self,
         context: flight.ServerCallContext,
@@ -88,12 +96,11 @@ class FlightLakeServer(flight.FlightServerBase):
     ) -> flight.FlightInfo:
         command = self._read_descriptor(descriptor)
 
-        if isinstance(command, sql.CommandStatementQuery):
-            plan, schema = self._plan_statement(command)
+
+        if isinstance(command, (sql.CommandStatementQuery, sql.CommandPreparedStatementQuery)):
+            plan, schema = self._resolve_query(command)
             ticket_id = self._ticket_registry.create(plan, schema)
-            payload = proto.pack_message(
-                sql.TicketStatementQuery(statement_handle=ticket_id)
-            )
+            payload = proto.pack_message(sql.TicketStatementQuery(statement_handle=ticket_id))
         else:
             handler = self._metadata_handler_for(command)
             schema = handler.get_schema(command)
@@ -115,8 +122,8 @@ class FlightLakeServer(flight.FlightServerBase):
         descriptor: flight.FlightDescriptor,
     ) -> flight.SchemaResult:
         command = self._read_descriptor(descriptor)
-        if isinstance(command, sql.CommandStatementQuery):
-            _, schema = self._plan_statement(command)
+        if isinstance(command, (sql.CommandStatementQuery, sql.CommandPreparedStatementQuery)):
+            _, schema = self._resolve_query(command)
         else:
             schema = self._metadata_handler_for(command).get_schema(command)
         return flight.SchemaResult(schema)
@@ -159,7 +166,7 @@ class FlightLakeServer(flight.FlightServerBase):
         raise NotImplementedError
 
     def do_action(self, context: flight.ServerCallContext, action: flight.Action):
-        raise NotImplementedError
+        return self._prepared_statement_handler.execute_action(action, self._plan_statement)
 
     def list_actions(self, context: flight.ServerCallContext):
         return []

@@ -2,16 +2,17 @@ import os
 import pyarrow.fs as pfs
 from dataclasses import dataclass
 from datafusion import SessionContext
-from services.metadata_service import MetadataService
 from catalog_providers.registered_catalog_provider import RegisteredCatalogProvider
+from flight_sql.handlers.prepared_statement_handler import PreparedStatementHandler
+from services.metadata_service import MetadataService
+from services.query_service import QueryService
 from table_providers.csv_provider import CSVProvider, CSVConfig
 from table_providers.resolver import ProviderResolver
+from flight_sql.server import FlightLakeServer
+from flight_sql.tickets import TicketRegistry
 
 @dataclass
 class AppSettings:
-    server_name: str
-    version: str
-    dialect_capabilities: str
     rustfs_endpoint: str
     rustfs_access_key: str
     rustfs_secret_key: str
@@ -23,9 +24,6 @@ class AppSettings:
 
 def get_app_settings() -> AppSettings:
     return AppSettings(
-        "TODO",
-        "TODO",
-        "TODO",
         os.getenv("RUSTFS_ENDPOINT"),
         os.getenv("RUSTFS_ACCESS_KEY"),
         os.getenv("RUSTFS_SECRET_KEY"),
@@ -64,7 +62,10 @@ def main() -> None:
     # Set up datafusion session context
     with MetadataService(connection_string(app_settings), min_size=1, max_size=4) as metadata_service:
         ctx = SessionContext()
-
+        query_service = QueryService(ctx)
+        ticket_registry = TicketRegistry()
+        prepared_statement_handler = PreparedStatementHandler()
+        
         for catalog in metadata_service.list_catalogs():
             ctx.register_catalog_provider(
                 catalog.name,
@@ -75,12 +76,13 @@ def main() -> None:
                 )
             )
 
-        ctx.sql("""
-            SELECT *
-            FROM astrofusion.samples.sacramento_gyak
-            WHERE type = 'Condo'
-            LIMIT 15
-        """).show()
+        with FlightLakeServer(
+            metadata_service=metadata_service,
+            query_service=query_service,
+            ticket_registry=ticket_registry,
+            prepared_statement_handler=prepared_statement_handler,
+        ) as server:
+            server.serve()
 
 if __name__ == "__main__":
     main()

@@ -19,8 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN rustc --version && cargo --version && python -m pip install --no-cache-dir maturin==1.16.0
 WORKDIR /build
 
-COPY Cargo.* pyproject.toml ./
-COPY src/ ./src/
+COPY rust/Cargo.* rust/pyproject.toml ./
+COPY rust/src/ ./src/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
     set -eu; \
@@ -41,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt ./
+COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY --from=builder /wheels/ /wheels/
@@ -49,7 +49,7 @@ RUN python -m pip install --no-cache-dir --no-index /wheels/*.whl \
     && python -m pip check && rm -rf /wheels
 
 COPY py/ ./py/
-COPY check_flight.py /app/py/check_flight.py
+COPY scripts/check_flight.py /app/py/check_flight.py
 
 WORKDIR /app/py
 USER flightlake
