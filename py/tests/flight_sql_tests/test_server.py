@@ -1,13 +1,10 @@
 import unittest
-from unittest.mock import create_autospec
 from uuid import uuid4
 
 from google.protobuf.any_pb2 import Any
 import pyarrow as pa
 import pyarrow.flight as flight
 
-from datafusion import SessionContext
-from flight_sql.handlers.prepared_statement_handler import PreparedStatementHandler
 from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.protocol import pack_message, unpack_message
 from flight_sql.server import FlightLakeServer
@@ -20,71 +17,31 @@ from flight_sql.schemas import (
     FLIGHT_TABLES_WITH_SCHEMA,
     FLIGHT_TABLE_TYPES_SCHEMA,
 )
-from flight_sql.tickets import TicketRegistry
-from services.query_service import QueryService
 from services.metadata_service import (
     CatalogMetadata,
-    MetadataService,
     SchemaDiscoveryMetadata,
     TableDiscoveryMetadata,
 )
 
+if __package__:
+    from .support import Loopback, descriptor
+else:  # Allow running this module directly.
+    from support import Loopback, descriptor
 
-class _FlightServerFixture(unittest.TestCase):
-    """Give each test class its own server, dependencies and loopback client."""
 
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls.ctx = SessionContext()
-        cls.query_service = QueryService(cls.ctx)
-        cls.metadata = create_autospec(MetadataService, instance=True, spec_set=True)
-        cls.ticket_registry = TicketRegistry()
-        cls.prepared_statement_handler = PreparedStatementHandler()
-
-        cls.server = FlightLakeServer(
-            location="grpc://127.0.0.1:0",
-            query_service=cls.query_service,
-            metadata_service=cls.metadata,
-            ticket_registry=cls.ticket_registry,
-            prepared_statement_handler=cls.prepared_statement_handler,
-        )
-        cls.addClassCleanup(cls.server.shutdown)
-
-        cls.client = flight.FlightClient(f"grpc://127.0.0.1:{cls.server.port}")
-        cls.addClassCleanup(cls.client.close)
-        cls.client.wait_for_available(timeout=5)
-        cls.options = flight.FlightCallOptions(timeout=5)
-
+class FlightLakeServerTest(Loopback):
     def setUp(self):
         super().setUp()
-        self.metadata.reset_mock(return_value=True, side_effect=True)
-
-
-class FlightLakeServerTest(_FlightServerFixture):
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
         # A table registered after server startup must be visible to the
         # injected QueryService through the same DataFusion context.
         batch = pa.record_batch({
             "id": [1, 2, 3],
             "name": ["M31", "M32", "NGC6822"],
         })
-        cls.ctx.register_record_batches("test_table", [[batch]])
+        self.ctx.register_record_batches("test_table", [[batch]])
 
     def request_flight_info(self, query: str) -> flight.FlightInfo:
-        command = sql.CommandStatementQuery(query=query)
-
-        descriptor = flight.FlightDescriptor.for_command(
-            pack_message(command)
-        )
-
-        return self.client.get_flight_info(
-            descriptor,
-            options=self.options,
-        )
+        return self.info(descriptor(sql.CommandStatementQuery(query=query)))
 
     def test_server_started(self):
         self.assertGreater(self.server.port, 0)
@@ -92,17 +49,13 @@ class FlightLakeServerTest(_FlightServerFixture):
 
     def test_shared_session_context(self):
         info = self.request_flight_info("SELECT id, name FROM test_table ORDER BY id")
-        result = self.client.do_get(
-            info.endpoints[0].ticket, options=self.options
-        ).read_all()
+        result = self.fetch(info)
         self.assertEqual(result.column("id").to_pylist(), [1, 2, 3])
         self.assertEqual(result.column("name").to_pylist(), ["M31", "M32", "NGC6822"])
 
     def test_registered_table_accessible(self):
         info = self.request_flight_info("SELECT COUNT(*) AS row_count FROM test_table")
-        result = self.client.do_get(
-            info.endpoints[0].ticket, options=self.options
-        ).read_all()
+        result = self.fetch(info)
         self.assertEqual(result.to_pylist(), [{"row_count": 3}])
 
     def test_injected_ticket_registry_stores_query(self):
@@ -321,26 +274,12 @@ class FlightLakeServerTest(_FlightServerFixture):
             self.request_flight_info("")
 
     def test_get_flight_info_invalid_descriptor(self):
-        descriptor = flight.FlightDescriptor.for_path(
-            "test_table"
-        )
-
         with self.assertRaises(pa.ArrowInvalid):
-            self.client.get_flight_info(
-                descriptor,
-                options=self.options,
-            )
+            self.info(flight.FlightDescriptor.for_path("test_table"))
 
     def test_get_flight_info_malformed_command(self):
-        descriptor = flight.FlightDescriptor.for_command(
-            b"\xff\xff\xff"
-        )
-
         with self.assertRaises(pa.ArrowInvalid):
-            self.client.get_flight_info(
-                descriptor,
-                options=self.options,
-            )
+            self.info(flight.FlightDescriptor.for_command(b"\xff\xff\xff"))
 
     # --------------------------------------------------
     # GetFlightInfo: read-only restrictions
@@ -362,36 +301,26 @@ class FlightLakeServerTest(_FlightServerFixture):
             )
 
     def test_get_schema_statement(self):
-        descriptor = flight.FlightDescriptor.for_command(
-            pack_message(sql.CommandStatementQuery(query="SELECT name FROM test_table"))
-        )
-        result = self.client.get_schema(descriptor, options=self.options)
-        self.assertEqual(result.schema.names, ["name"])
+        command = sql.CommandStatementQuery(query="SELECT name FROM test_table")
+        self.assertEqual(self.schema(descriptor(command)).names, ["name"])
 
     def test_get_schema_rejects_invalid_descriptors(self):
-        for descriptor in (
+        for desc in (
             flight.FlightDescriptor.for_path("test_table"),
             flight.FlightDescriptor.for_command(b""),
             flight.FlightDescriptor.for_command(b"\xff"),
-            flight.FlightDescriptor.for_command(pack_message(
-                sql.TicketStatementQuery(statement_handle=b"not-a-command")
-            )),
-            flight.FlightDescriptor.for_command(pack_message(
-                sql.CommandStatementQuery(query="  ")
-            )),
+            descriptor(sql.TicketStatementQuery(statement_handle=b"not-a-command")),
+            descriptor(sql.CommandStatementQuery(query="  ")),
         ):
-            with self.subTest(descriptor=descriptor):
+            with self.subTest(descriptor=desc):
                 with self.assertRaises(pa.ArrowInvalid):
-                    self.client.get_schema(descriptor, options=self.options)
+                    self.schema(desc)
 
     def test_statement_query_stream(self):
         info = self.request_flight_info(
             "SELECT name FROM test_table WHERE id > 1 ORDER BY id"
         )
-        result = self.client.do_get(
-            info.endpoints[0].ticket, options=self.options
-        ).read_all()
-        self.assertEqual(result.schema, info.schema)
+        result = self.fetch(info)
         self.assertEqual(result.column("name").to_pylist(), ["M32", "NGC6822"])
 
     def test_do_get_rejects_invalid_tickets(self):
@@ -420,19 +349,13 @@ class FlightLakeServerTest(_FlightServerFixture):
             pack_message(sql.TicketStatementQuery(statement_handle=b"test")),
         ):
             with self.subTest(payload=payload):
-                descriptor = flight.FlightDescriptor.for_command(payload)
                 with self.assertRaises(pa.ArrowInvalid):
-                    self.client.get_flight_info(descriptor, options=self.options)
+                    self.info(flight.FlightDescriptor.for_command(payload))
 
     def test_constructor_requires_all_dependencies(self):
-        dependencies = {
-            "query_service": self.query_service,
-            "metadata_service": self.metadata,
-            "ticket_registry": self.ticket_registry,
-        }
-        for missing in dependencies:
+        for missing in self.dependencies:
             with self.subTest(missing=missing):
-                kwargs = dependencies.copy()
+                kwargs = self.dependencies.copy()
                 del kwargs[missing]
                 with self.assertRaisesRegex(TypeError, missing):
                     server = FlightLakeServer(location="grpc://127.0.0.1:0", **kwargs)
@@ -440,43 +363,20 @@ class FlightLakeServerTest(_FlightServerFixture):
 
     def test_rejects_unsupported_commands(self):
         unknown = Any(type_url="type.googleapis.com/example.Unknown")
-        descriptor = flight.FlightDescriptor.for_command(unknown.SerializeToString())
+        desc = flight.FlightDescriptor.for_command(unknown.SerializeToString())
         with self.assertRaises(pa.ArrowNotImplementedError):
-            self.client.get_flight_info(descriptor, options=self.options)
+            self.info(desc)
 
     def test_rejects_transactions(self):
         command = sql.CommandStatementQuery(query="SELECT 1", transaction_id=b"txn")
-        descriptor = flight.FlightDescriptor.for_command(pack_message(command))
-        for rpc in (self.client.get_flight_info, self.client.get_schema):
+        desc = descriptor(command)
+        for rpc in (self.info, self.schema):
             with self.subTest(rpc=rpc):
                 with self.assertRaises(pa.ArrowNotImplementedError):
-                    rpc(descriptor, options=self.options)
+                    rpc(desc)
 
 
-class _MetadataServerFixture(_FlightServerFixture):
-    """Exercise Flight RPCs with a real handler and a mocked PostgreSQL service."""
-
-    def read_metadata(self, command, expected_schema):
-        payload = pack_message(command)
-        descriptor = flight.FlightDescriptor.for_command(payload)
-        advertised = self.client.get_schema(descriptor, options=self.options)
-        info = self.client.get_flight_info(descriptor, options=self.options)
-
-        self.assertEqual(advertised.schema, expected_schema)
-        self.assertEqual(info.schema, expected_schema)
-        self.assertEqual(info.descriptor.command, payload)
-        self.assertEqual(len(info.endpoints), 1)
-        endpoint = info.endpoints[0]
-        self.assertEqual(endpoint.ticket.ticket, payload)
-        self.assertEqual(endpoint.locations, [])
-        self.assertEqual(self.metadata.mock_calls, [])
-
-        result = self.client.do_get(endpoint.ticket, options=self.options).read_all()
-        self.assertEqual(result.schema, expected_schema)
-        return result
-
-
-class FlightSQLMetadataServerTest(_MetadataServerFixture):
+class FlightSQLMetadataServerTest(Loopback):
     def test_catalog_discovery(self):
         self.metadata.list_catalogs.return_value = [
             CatalogMetadata(uuid4(), "astronomy", "Observations")
@@ -571,21 +471,18 @@ class FlightSQLMetadataServerTest(_MetadataServerFixture):
                 self.assertEqual(self.metadata.mock_calls, [])
 
     def test_query_and_discovery_on_same_server(self):
-        descriptor = flight.FlightDescriptor.for_command(
-            pack_message(sql.CommandStatementQuery(query="SELECT 42 AS answer"))
-        )
-        info = self.client.get_flight_info(descriptor, options=self.options)
+        info = self.info(descriptor(sql.CommandStatementQuery(query="SELECT 42 AS answer")))
         ticket = info.endpoints[0].ticket
         self.assertIsInstance(unpack_message(ticket.ticket), sql.TicketStatementQuery)
 
         self.metadata.list_catalogs.return_value = []
         self.read_metadata(sql.CommandGetCatalogs(), FLIGHT_CATALOGS_SCHEMA)
-        result = self.client.do_get(ticket, options=self.options).read_all()
+        result = self.fetch(info)
         self.assertEqual(result.to_pylist(), [{"answer": 42}])
         self.metadata.list_catalogs.assert_called_once_with()
 
 
-class XdbcTypeInfoTest(_MetadataServerFixture):
+class XdbcTypeInfoTest(Loopback):
     # Keep the wire contract independent of the schema used by the handler.
     EXPECTED_SCHEMA = pa.schema([
         pa.field("type_name", pa.string(), nullable=False),
@@ -614,7 +511,6 @@ class XdbcTypeInfoTest(_MetadataServerFixture):
         if code is not None:
             command.data_type = code
         table = self.read_metadata(command, self.EXPECTED_SCHEMA)
-        table.validate(full=True)
         for field, column in zip(table.schema, table.columns):
             if not field.nullable:
                 self.assertEqual(column.null_count, 0, field.name)
