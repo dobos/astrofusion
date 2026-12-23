@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from google.protobuf.any_pb2 import Any
@@ -364,8 +365,42 @@ class FlightLakeServerTest(Loopback):
     def test_rejects_unsupported_commands(self):
         unknown = Any(type_url="type.googleapis.com/example.Unknown")
         desc = flight.FlightDescriptor.for_command(unknown.SerializeToString())
+        for rpc in (self.info, self.schema):
+            with self.subTest(rpc=rpc), self.assertRaises(pa.ArrowNotImplementedError):
+                rpc(desc)
         with self.assertRaises(pa.ArrowNotImplementedError):
-            self.info(desc)
+            self.action("UnknownAction", sql.CommandGetCatalogs())
+
+        result = self.fetch(self.request_flight_info("SELECT 42 AS answer"))
+        self.assertEqual(result.to_pylist(), [{"answer": 42}])
+
+    def test_unexpected_planning_error_only_fails_one_request(self):
+        service = self.dependencies["query_service"]
+        with patch.object(service, "plan", side_effect=RuntimeError("private backend details")):
+            with self.assertLogs("flight_sql.server", level="ERROR") as logs:
+                with self.assertRaises(flight.FlightInternalError) as error:
+                    self.request_flight_info("SELECT 1")
+        self.assertIn("GetFlightInfo", logs.output[0])
+        self.assertNotIn("private backend details", str(error.exception))
+        result = self.fetch(self.request_flight_info("SELECT 2 AS n"))
+        self.assertEqual(result.to_pylist(), [{"n": 2}])
+
+    def test_stream_error_keeps_other_tickets_usable(self):
+        first = self.request_flight_info("SELECT id FROM test_table")
+        pending = self.request_flight_info("SELECT 7 AS n")
+
+        def broken_stream(plan):
+            yield pa.RecordBatch.from_pylist([{"id": 1}], schema=first.schema)
+            raise RuntimeError("private storage details")
+
+        service = self.dependencies["query_service"]
+        with patch.object(service, "execute_stream", broken_stream):
+            with self.assertLogs("flight_sql.server", level="ERROR") as logs:
+                with self.assertRaises(flight.FlightInternalError) as error:
+                    self.fetch(first)
+        self.assertIn("DoGet", logs.output[0])
+        self.assertNotIn("private storage details", str(error.exception))
+        self.assertEqual(self.fetch(pending).to_pylist(), [{"n": 7}])
 
     def test_rejects_transactions(self):
         command = sql.CommandStatementQuery(query="SELECT 1", transaction_id=b"txn")

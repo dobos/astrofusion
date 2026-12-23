@@ -1,4 +1,5 @@
 import datafusion as df
+import pyarrow as pa
 from collections.abc import Generator
 
 class QueryService:
@@ -11,8 +12,8 @@ class QueryService:
                 .with_allow_statements(False)
         )
 
-    def plan(self, sql: str) -> df.DataFrame:
-        return self.ctx.sql_with_options(sql, self.options)
+    def plan(self, sql: str, *, param_values: dict[str, pa.Scalar] | None = None) -> df.DataFrame:
+        return self.ctx.sql(sql, options=self.options, param_values=param_values)
 
     def execute_stream(self, plan: df.DataFrame) -> Generator[df.RecordBatch]:
         for batch in plan.execute_stream():

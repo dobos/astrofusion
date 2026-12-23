@@ -45,6 +45,13 @@ class Loopback(unittest.TestCase):
         self.client.wait_for_available(timeout=5)
         self.options = flight.FlightCallOptions(timeout=5)
 
+    def register_stars(self):
+        batch = pa.record_batch({
+            "id": pa.array([1, 2, 3], type=pa.int64()),
+            "flux": pa.array([1.25, 2.5, 5.0], type=pa.float64()),
+        })
+        self.ctx.register_record_batches("stars", [[batch]])
+
     def schema(self, desc):
         return self.client.get_schema(desc, options=self.options).schema
 
@@ -84,8 +91,27 @@ class Loopback(unittest.TestCase):
         result = sql.ActionCreatePreparedStatementResult()
         self.assertTrue(Any.FromString(bytes(replies[0].body)).Unpack(result))
         self.assertTrue(result.prepared_statement_handle)
+        self.assertTrue(result.HasField("is_update"))
+        self.assertFalse(result.is_update)
         return result
 
     def close_statement(self, handle):
         request = sql.ActionClosePreparedStatementRequest(prepared_statement_handle=handle)
         self.assertEqual(self.action("ClosePreparedStatement", request), [])
+
+    def bind(self, handle, schema, *batches):
+        writer, replies = self.client.do_put(query(handle), schema, options=self.options)
+        try:
+            for batch in batches:
+                writer.write_batch(batch)
+            writer.done_writing()
+            # This server keeps the same handle and sends no PutResult metadata.
+            self.assertIsNone(replies.read())
+        finally:
+            # Flight can report the server's error only when the writer closes.
+            writer.close()
+
+    def bind_row(self, handle, schema, *values):
+        self.assertEqual(len(values), len(schema))
+        columns = [pa.array([value], type=field.type) for field, value in zip(schema, values)]
+        self.bind(handle, schema, pa.RecordBatch.from_arrays(columns, schema=schema))

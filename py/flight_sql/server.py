@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import pyarrow as pa
 import pyarrow.flight as flight
 from google.protobuf.any_pb2 import Any
@@ -10,6 +12,20 @@ from flight_sql.proto import FlightSql_pb2 as sql
 from flight_sql.tickets import TicketRegistry
 from services.metadata_service import MetadataService
 from services.query_service import QueryService
+
+
+@contextmanager
+def _rpc_errors(operation: str):
+    """Translate failures at the request boundary so Flight can fail just this RPC."""
+    try:
+        yield
+    except (pa.ArrowException, flight.FlightError):
+        # Preserve Flight status codes, including invalid input and cancellation.
+        raise
+    except NotImplementedError:
+        raise pa.ArrowNotImplementedError(f"Unsupported operation in {operation}") from None
+    except Exception:
+        raise flight.FlightInternalError(f"Internal server error in {operation}") from None
 
 
 class FlightLakeServer(flight.FlightServerBase):
@@ -72,16 +88,22 @@ class FlightLakeServer(flight.FlightServerBase):
         return self._metadata_handler
 
     def _plan_statement(self, command: sql.CommandStatementQuery):
-        if not command.query.strip():
-            raise pa.ArrowInvalid("Empty SQL query")
         if command.transaction_id:
             raise pa.ArrowNotImplementedError("Transactions are not supported")
+        self._prepared_statement_handler.validate_direct_query(command.query)
+        return self._plan_query(command.query)
 
+    def _plan_query(self, query: str, *, param_values=None):
+        if not query.strip():
+            raise pa.ArrowInvalid("Empty SQL query")
         try:
-            plan = self._query_service.plan(command.query)
-            return plan, plan.schema()
+            plan = self._query_service.plan(query, param_values=param_values)
         except Exception as exc:
+            # DataFusion 55 reports SQL planning errors as plain Exception or ValueError.
+            if type(exc) not in (Exception, ValueError):
+                raise
             raise pa.ArrowInvalid(f"Query planning failed: {exc}") from exc
+        return plan, plan.schema()
 
     def _resolve_query(self, command: sql.CommandStatementQuery | sql.CommandPreparedStatementQuery):
         if isinstance(command, sql.CommandPreparedStatementQuery):
@@ -89,6 +111,7 @@ class FlightLakeServer(flight.FlightServerBase):
 
         return self._plan_statement(command)
 
+    @_rpc_errors("GetFlightInfo")
     def get_flight_info(
         self,
         context: flight.ServerCallContext,
@@ -115,18 +138,27 @@ class FlightLakeServer(flight.FlightServerBase):
             total_bytes=-1,
         )
 
+    @_rpc_errors("GetSchema")
     def get_schema(
         self,
         context: flight.ServerCallContext,
         descriptor: flight.FlightDescriptor,
     ) -> flight.SchemaResult:
         command = self._read_descriptor(descriptor)
-        if isinstance(command, (sql.CommandStatementQuery, sql.CommandPreparedStatementQuery)):
-            _, schema = self._resolve_query(command)
+        if isinstance(command, sql.CommandPreparedStatementQuery):
+            schema = self._prepared_statement_handler.get_schema(command)
+        elif isinstance(command, sql.CommandStatementQuery):
+            _, schema = self._plan_statement(command)
         else:
             schema = self._metadata_handler_for(command).get_schema(command)
         return flight.SchemaResult(schema)
 
+    def _stream_query(self, plan):
+        # GeneratorStream pulls batches after do_get has already returned.
+        with _rpc_errors("DoGet"):
+            yield from self._query_service.execute_stream(plan)
+
+    @_rpc_errors("DoGet")
     def do_get(
         self,
         context: flight.ServerCallContext,
@@ -140,10 +172,7 @@ class FlightLakeServer(flight.FlightServerBase):
             query = self._ticket_registry.get(command.statement_handle)
             if query is None:
                 raise pa.ArrowKeyError("Query ticket not found or expired")
-            return flight.GeneratorStream(
-                query.schema,
-                self._query_service.execute_stream(query.plan),
-            )
+            return flight.GeneratorStream(query.schema, self._stream_query(query.plan))
 
         # A client can supply arbitrary ticket bytes. Never plan SQL in DoGet.
         if not MetadataHandler.supports(command):
@@ -155,6 +184,7 @@ class FlightLakeServer(flight.FlightServerBase):
             raise flight.FlightServerError("Metadata response schema mismatch")
         return flight.RecordBatchStream(table)
 
+    @_rpc_errors("DoPut")
     def do_put(
         self,
         context: flight.ServerCallContext,
@@ -162,10 +192,15 @@ class FlightLakeServer(flight.FlightServerBase):
         reader: flight.MetadataRecordBatchReader,
         writer: flight.FlightMetadataWriter,
     ):
-        raise NotImplementedError
+        command = self._read_descriptor(descriptor)
+        if not isinstance(command, sql.CommandPreparedStatementQuery):
+            raise pa.ArrowNotImplementedError("DoPut only supports prepared queries")
+        self._prepared_statement_handler.bind(context, command, reader, self._plan_query)
 
+    @_rpc_errors("DoAction")
     def do_action(self, context: flight.ServerCallContext, action: flight.Action):
-        return self._prepared_statement_handler.execute_action(action, self._plan_statement)
+        return self._prepared_statement_handler.execute_action(action, self._plan_query)
 
+    @_rpc_errors("ListActions")
     def list_actions(self, context: flight.ServerCallContext):
-        return []
+        return self._prepared_statement_handler.actions()
