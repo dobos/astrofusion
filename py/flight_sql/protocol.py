@@ -6,6 +6,7 @@ SUPPORTED_COMMANDS = {
     for cls in (
         sql.CommandStatementQuery,
         sql.TicketStatementQuery,
+        sql.CommandGetSqlInfo,
         sql.CommandGetCatalogs,
         sql.CommandGetDbSchemas,
         sql.CommandGetTables,
@@ -15,6 +16,7 @@ SUPPORTED_COMMANDS = {
         sql.CommandGetExportedKeys,
         sql.CommandGetCrossReference,
         sql.CommandPreparedStatementQuery,
+        sql.CommandGetXdbcTypeInfo,
     )
 }
 

@@ -96,7 +96,6 @@ class FlightLakeServer(flight.FlightServerBase):
     ) -> flight.FlightInfo:
         command = self._read_descriptor(descriptor)
 
-
         if isinstance(command, (sql.CommandStatementQuery, sql.CommandPreparedStatementQuery)):
             plan, schema = self._resolve_query(command)
             ticket_id = self._ticket_registry.create(plan, schema)

@@ -453,7 +453,7 @@ class FlightLakeServerTest(_FlightServerFixture):
                     rpc(descriptor, options=self.options)
 
 
-class FlightSQLMetadataServerTest(_FlightServerFixture):
+class _MetadataServerFixture(_FlightServerFixture):
     """Exercise Flight RPCs with a real handler and a mocked PostgreSQL service."""
 
     def read_metadata(self, command, expected_schema):
@@ -475,6 +475,8 @@ class FlightSQLMetadataServerTest(_FlightServerFixture):
         self.assertEqual(result.schema, expected_schema)
         return result
 
+
+class FlightSQLMetadataServerTest(_MetadataServerFixture):
     def test_catalog_discovery(self):
         self.metadata.list_catalogs.return_value = [
             CatalogMetadata(uuid4(), "astronomy", "Observations")
@@ -581,6 +583,108 @@ class FlightSQLMetadataServerTest(_FlightServerFixture):
         result = self.client.do_get(ticket, options=self.options).read_all()
         self.assertEqual(result.to_pylist(), [{"answer": 42}])
         self.metadata.list_catalogs.assert_called_once_with()
+
+
+class XdbcTypeInfoTest(_MetadataServerFixture):
+    # Keep the wire contract independent of the schema used by the handler.
+    EXPECTED_SCHEMA = pa.schema([
+        pa.field("type_name", pa.string(), nullable=False),
+        pa.field("data_type", pa.int32(), nullable=False),
+        pa.field("column_size", pa.int32()),
+        pa.field("literal_prefix", pa.string()),
+        pa.field("literal_suffix", pa.string()),
+        pa.field("create_params", pa.list_(pa.field("item", pa.string(), nullable=False))),
+        pa.field("nullable", pa.int32(), nullable=False),
+        pa.field("case_sensitive", pa.bool_(), nullable=False),
+        pa.field("searchable", pa.int32(), nullable=False),
+        pa.field("unsigned_attribute", pa.bool_()),
+        pa.field("fixed_prec_scale", pa.bool_(), nullable=False),
+        pa.field("auto_increment", pa.bool_()),
+        pa.field("local_type_name", pa.string()),
+        pa.field("minimum_scale", pa.int32()),
+        pa.field("maximum_scale", pa.int32()),
+        pa.field("sql_data_type", pa.int32(), nullable=False),
+        pa.field("datetime_subcode", pa.int32()),
+        pa.field("num_prec_radix", pa.int32()),
+        pa.field("interval_precision", pa.int32()),
+    ])
+
+    def read_types(self, code=None):
+        command = sql.CommandGetXdbcTypeInfo()
+        if code is not None:
+            command.data_type = code
+        table = self.read_metadata(command, self.EXPECTED_SCHEMA)
+        table.validate(full=True)
+        for field, column in zip(table.schema, table.columns):
+            if not field.nullable:
+                self.assertEqual(column.null_count, 0, field.name)
+        self.assertEqual(self.metadata.mock_calls, [])
+        return table.to_pylist()
+
+    def test_inventory_and_order(self):
+        rows = self.read_types()
+        keys = [(row["data_type"], row["type_name"]) for row in rows]
+        self.assertEqual(keys, sorted(keys))
+        required = {
+            (-5, "BIGINT"), (3, "DECIMAL"), (4, "INTEGER"), (8, "DOUBLE"),
+            (12, "VARCHAR"), (91, "DATE"), (93, "TIMESTAMP"),
+        }
+        self.assertSetEqual(required.difference(keys), set())
+        for row in rows:
+            with self.subTest(name=row["type_name"]):
+                self.assertTrue(row["type_name"].strip())
+                self.assertIn(row["nullable"], (0, 1, 2))
+                self.assertIn(row["searchable"], (0, 1, 2, 3))
+                params = row["create_params"]
+                if params is not None:
+                    self.assertTrue(params)
+                    self.assertTrue(all(isinstance(p, str) and p.strip() for p in params))
+
+    def test_filtered_returns_all_matching_rows(self):
+        rows = self.read_types()
+        for code in (-5, 3, 4, 8, 12, 91, 93):
+            with self.subTest(data_type=code):
+                expected = [row for row in rows if row["data_type"] == code]
+                self.assertTrue(expected)
+                self.assertEqual(self.read_types(code), expected)
+
+    def test_zero_is_present_and_unknown_is_empty(self):
+        rows = self.read_types()
+        self.assertTrue(rows)
+        # DATE and TIMESTAMP have sql_data_type 9, but distinct data_type codes.
+        for code in (0, 9):
+            with self.subTest(data_type=code):
+                expected = [row for row in rows if row["data_type"] == code]
+                self.assertEqual(self.read_types(code), expected)
+        self.assertEqual(self.read_types(2147483647), [])
+
+    def test_numeric_character_and_temporal_semantics(self):
+        rows = self.read_types()
+        self.assertTrue(rows)
+        for row in rows:
+            code = row["data_type"]
+            with self.subTest(name=row["type_name"]):
+                if code in (91, 92, 93):
+                    self.assertEqual(row["sql_data_type"], 9)
+                    self.assertEqual(row["datetime_subcode"], code - 90)
+                elif row["sql_data_type"] != 10:
+                    self.assertEqual(row["sql_data_type"], code)
+                    self.assertIsNone(row["datetime_subcode"])
+
+                if code in (-5, 3, 4, 8):
+                    self.assertEqual(row["num_prec_radix"], 2 if code == 8 else 10)
+                    self.assertGreater(row["column_size"], 0)
+                    self.assertIs(row["unsigned_attribute"], False)
+                    self.assertIs(row["auto_increment"], False)
+                if code == 3:
+                    self.assertEqual(row["create_params"], ["precision", "scale"])
+                if code == 12:
+                    self.assertIsNone(row["column_size"])
+                    self.assertEqual((row["literal_prefix"], row["literal_suffix"]), ("'", "'"))
+                    self.assertTrue(row["case_sensitive"])
+                    self.assertEqual(row["searchable"], 3)
+                    self.assertIsNone(row["unsigned_attribute"])
+                    self.assertIsNone(row["num_prec_radix"])
 
 
 if __name__ == "__main__":

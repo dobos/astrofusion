@@ -83,3 +83,25 @@ FLIGHT_SQL_INFO_SCHEMA = pa.schema([
     pa.field("info_name", pa.uint32(), nullable=False),
     pa.field("value", SQL_INFO_DENSE_UNION_TYPE, nullable=False),
 ])
+
+FLIGHT_XDBC_TYPES_SCHEMA = pa.schema([
+    pa.field("type_name", pa.string(), nullable=False),
+    pa.field("data_type", pa.int32(), nullable=False),
+    pa.field("column_size", pa.int32(), nullable=True),
+    pa.field("literal_prefix", pa.string(), nullable=True),
+    pa.field("literal_suffix", pa.string(), nullable=True),
+    pa.field("create_params", pa.list_(pa.field("item", pa.string(), nullable=False)), nullable=True),
+    pa.field("nullable", pa.int32(), nullable=False),
+    pa.field("case_sensitive", pa.bool_(), nullable=False),
+    pa.field("searchable", pa.int32(), nullable=False),
+    pa.field("unsigned_attribute", pa.bool_(), nullable=True),
+    pa.field("fixed_prec_scale", pa.bool_(), nullable=False),
+    pa.field("auto_increment", pa.bool_(), nullable=True),
+    pa.field("local_type_name", pa.string(), nullable=True),
+    pa.field("minimum_scale", pa.int32(), nullable=True),
+    pa.field("maximum_scale", pa.int32(), nullable=True),
+    pa.field("sql_data_type", pa.int32(), nullable=False),
+    pa.field("datetime_subcode", pa.int32(), nullable=True),
+    pa.field("num_prec_radix", pa.int32(), nullable=True),
+    pa.field("interval_precision", pa.int32(), nullable=True),
+])

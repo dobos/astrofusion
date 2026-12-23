@@ -9,10 +9,12 @@ from flight_sql.schemas import (
     FLIGHT_PRIMARY_KEYS_SCHEMA,
     FLIGHT_FOREIGN_KEYS_SCHEMA,
     FLIGHT_SQL_INFO_SCHEMA,
+    FLIGHT_XDBC_TYPES_SCHEMA,
 )
 from services.metadata_service import MetadataService
 from flight_sql.utils.convert_utils import dataclasses_to_table
 from flight_sql.utils.sql_info_utils import SQL_INFO_DICT, build_dense_union_array
+from flight_sql.utils.xdbc_type_utils import XDBC_TYPE_INVENTORY
 
 class MetadataHandler:
     COMMAND_TYPES = (
@@ -24,7 +26,8 @@ class MetadataHandler:
         sql.CommandGetImportedKeys,
         sql.CommandGetExportedKeys,
         sql.CommandGetCrossReference,
-        sql.CommandGetSqlInfo
+        sql.CommandGetSqlInfo,
+        sql.CommandGetXdbcTypeInfo,
     )
 
     def __init__(self, metadata_service: MetadataService):
@@ -66,6 +69,9 @@ class MetadataHandler:
 
         if isinstance(command, sql.CommandGetSqlInfo):
             return FLIGHT_SQL_INFO_SCHEMA
+
+        if isinstance(command, sql.CommandGetXdbcTypeInfo):
+            return FLIGHT_XDBC_TYPES_SCHEMA
 
         raise NotImplementedError(type(command).__name__)
 
@@ -132,6 +138,17 @@ class MetadataHandler:
             return pa.Table.from_arrays(
                 build_dense_union_array(values.items()),
                 schema=self.get_schema(command),
+            )
+
+        if isinstance(command, sql.CommandGetXdbcTypeInfo):
+            data_type = self.optional_field(command, "data_type")
+            rows = (
+                row for row in XDBC_TYPE_INVENTORY
+                if data_type is None or row.data_type == data_type
+            )
+            return dataclasses_to_table(
+                sorted(rows, key=lambda row: (row.data_type, row.type_name)),
+                self.get_schema(command),
             )
 
         raise NotImplementedError(type(command).__name__)
